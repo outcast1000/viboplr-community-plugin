@@ -2951,6 +2951,28 @@ function setShareSession(on) {
   });
 }
 
+// The other side: a session another of the member's devices left, for the
+// host's "Continue from …" card (api.continuity — Vibo Mobile's Home). Asked
+// as the member; null when signed out, when there is none, or when it is this
+// device's own.
+function canOfferSession() {
+  return !!(api.continuity && typeof api.continuity.onFetch === "function");
+}
+
+function fetchContinuity() {
+  return Promise.resolve(state.restored)
+    .catch(function () {})
+    .then(function () {
+      if (!api || !state.token) return null;
+      return request("GET", "/v1/me/session", undefined, true, TIMEOUT_MS).then(function (data) {
+        var s = data && data.session;
+        if (!s || !Array.isArray(s.entries) || !s.entries.length) return null;
+        if (state.deviceId && s.deviceId === state.deviceId) return null;
+        return s;
+      });
+    });
+}
+
 function sessionNodes() {
   if (!canShareSession()) {
     return [{ type: "text", className: "ds-muted", content: "Continuing on another device needs a newer Viboplr." }];
@@ -3889,7 +3911,15 @@ function activate(pluginApi) {
       if (canShareSession()) onSessionTrackStarted();
     });
   }
-  if (canShareSession()) api.playback.onQueueChanged(scheduleSession);
+  if (canShareSession()) {
+    // A host that lists the method without serving it (Vibo Mobile answers
+    // NOT_YET_ON_MOBILE) rejects: the queue-change trigger is then missing,
+    // and the song-start and pause ones still work.
+    Promise.resolve(api.playback.onQueueChanged(scheduleSession)).catch(function (e) {
+      api && api.log("info", "Queue changes aren't reported by this Viboplr; the listening session follows song changes and pauses only: " + errorText(e));
+    });
+  }
+  if (canOfferSession()) api.continuity.onFetch(fetchContinuity);
   // Now Playing coming on screen (the view, fullscreen, or the window returning).
   if (canSuggestCues()) api.ui.onContextChanged(checkSharedCues);
   if (canSyncLikes()) api.library.onLikeChanged(onLikeChanged);
@@ -4028,4 +4058,7 @@ return {
   },
   _buildSession: buildSession,
   _serverRef: serverRef,
+  _fetchContinuity: function () {
+    return fetchContinuity();
+  },
 };

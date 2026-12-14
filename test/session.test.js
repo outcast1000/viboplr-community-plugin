@@ -149,3 +149,42 @@ test("the device id is made once and kept", async (t) => {
   await settle(t, 3000);
   assert.equal(sessionPuts(host)[0].deviceId, id);
 });
+
+test("the other side: a session another device left is handed to the host's Continue card; this device's own isn't", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const plugin = loadPlugin();
+  let stored = null;
+  const host = makeHost({ route: (u) => (u.pathname === "/v1/me/session" ? { body: { session: stored } } : undefined) });
+  let handler = null;
+  host.api.continuity = { onFetch: (h) => ((handler = h), () => {}) };
+  host.storage.set("session", SIGNED_IN);
+  host.storage.set("deviceId", "this-phone");
+  await plugin.activate(host.api);
+  t.after(() => plugin.deactivate());
+  assert.equal(typeof handler, "function");
+
+  assert.equal(await handler(), null, "none stored");
+  stored = { deviceId: "the-mac", deviceName: "Vibo on Mac", entries: [{ title: "Jóga" }], index: 0 };
+  assert.equal((await handler()).deviceName, "Vibo on Mac");
+  const req = host.requests.find((r) => r.url.endsWith("/v1/me/session"));
+  assert.equal(req.init.headers.Authorization, "Bearer vcom_tok");
+  stored = { deviceId: "this-phone", deviceName: "Vibo on Android", entries: [{ title: "Jóga" }], index: 0 };
+  assert.equal(await handler(), null, "its own session isn't offered back");
+});
+
+test("a host that lists onQueueChanged without serving it doesn't break the plugin", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const plugin = loadPlugin();
+  const host = makeHost({ listening: true, queue: [track(0)], route: (u) => (u.pathname === "/v1/me/session" ? { body: { updatedAt: 1 } } : undefined) });
+  host.api.playback.onQueueChanged = () => Promise.reject(new Error("NOT_YET_ON_MOBILE: playback.onQueueChanged"));
+  host.storage.set("session", SIGNED_IN);
+  await plugin.activate(host.api);
+  t.after(() => plugin.deactivate());
+  await flush();
+  host.playing = true;
+  host.trackStarted(track(0));
+  t.mock.timers.tick(3000);
+  for (let i = 0; i < 5; i++) await flush();
+  assert.equal(host.requests.filter((r) => r.init.method === "PUT").length, 1, "song changes still publish");
+  assert.ok(host.logs.some((l) => /Queue changes aren't reported/.test(l.message)));
+});
