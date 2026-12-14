@@ -4,7 +4,10 @@
 // for a 404.
 
 // `waveforms: false` is an app from before api.waveforms (it never asks).
-function makeHost({ route, current = null, queue = [], appVersion = "1.0.94", waveforms = true, uiContext = null, changeEvents = true } = {}) {
+// `listening: true` adds what the listening session reads (isPlaying,
+// onQueueChanged, the queue's index); off by default, since the plugin then
+// polls for pauses and a test that never deactivates would never exit.
+function makeHost({ route, current = null, queue = [], appVersion = "1.0.94", waveforms = true, uiContext = null, changeEvents = true, listening = false } = {}) {
   const host = {
     requests: [],
     opened: [],
@@ -302,6 +305,21 @@ function makeHost({ route, current = null, queue = [], appVersion = "1.0.94", wa
   }
   host.lyricsChanged = (change) => host.lyricsChangedHandler && host.lyricsChangedHandler(change);
   host.cuesChanged = (change) => host.cuesChangedHandler && host.cuesChangedHandler(change);
+
+  // The listening session's reads: host.playing, host.queueIndex, and
+  // host.queueChanged() playing the app's coalesced queue:changed.
+  host.playing = false;
+  host.queueIndex = 0;
+  host.queueChangedHandler = null;
+  if (listening) {
+    host.api.playback.isPlaying = () => host.playing;
+    host.api.playback.getQueue = () => ({ tracks: host.queue, index: host.queueIndex });
+    host.api.playback.onQueueChanged = (handler) => {
+      host.queueChangedHandler = handler;
+      return () => {};
+    };
+  }
+  host.queueChanged = () => host.queueChangedHandler && host.queueChangedHandler();
 
   host.current = current;
   host.lastView =() => host.views[host.views.length - 1].data;

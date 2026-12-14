@@ -116,6 +116,12 @@ function freshState() {
     // Send the likes made in the app to Community. On by default (owner
     // decision, 2026-10-11): only an explicit switch-off is stored as false.
     syncLikes: true,
+    // Keep a private record of what this computer plays (PUT /v1/me/session),
+    // so Vibo Mobile can offer to continue it. On by default, like likes:
+    // only an explicit switch-off is stored as false.
+    shareSession: true,
+    // This installation's id in that record, made once and saved.
+    deviceId: null,
     // Ask Community for a waveform the app doesn't have, and share one it
     // computed. On by default: only an explicit switch-off is stored as false.
     shareWaveforms: true,
@@ -706,6 +712,8 @@ function completeSignIn(data) {
       notify("Signed in to Viboplr Community as @" + state.user.login + ".");
       render();
       kickAutoPublish(0);
+      startSessionWatch();
+      if (sessionPlayed) sendSessionNow();
       return Promise.all([redrawTabs(true), sendPlaysAndReport()]);
     })
     .catch(function (e) {
@@ -723,6 +731,9 @@ function signOut() {
       api.log("warn", "Couldn't revoke the server session: " + errorText(e));
     })
     .then(function () {
+      stopSessionWatch();
+      sessionPublished = false;
+      sessionLastSent = null;
       state.token = null;
       state.user = null;
       return saveSession();
@@ -2739,6 +2750,225 @@ function likeSyncNodes() {
 }
 
 // ---------------------------------------------------------------------------
+// Continue on another device: the listening session
+// ---------------------------------------------------------------------------
+//
+// A private record of what this computer is playing — the playing song, up to
+// 30 entries each side of it, where it sits in the queue, playing or paused
+// and where — so Vibo Mobile can offer "Continue from Mac". One per member on
+// the server, the newest write wins (PUT /v1/me/session); nobody else reads it.
+//
+// Sent when the queue changes (another song starts, or the queue is edited;
+// debounced, so a run of edits is one send) and on pause, which carries the
+// exact position — plus once on resume, so a record never says "paused at
+// 2:13" while this computer plays on. No heartbeat: a song started from the
+// record's position is at most one song out. Nothing is sent until this run
+// has actually played something: the queue restored at launch is not
+// listening, and publishing it would replace what the phone left to continue.
+// A server track (subsonic:// or jellyfin://) carries its server's address
+// and item id, so the phone plays that same item on the same server; anything
+// else is matched there by name. Only title, artist, album, length and kind
+// are sent otherwise — never a file path or a plugin's URI.
+
+var SESSION_AROUND = 30; // entries each side of the playing one (the server's cap)
+var SESSION_DEBOUNCE_MS = 3000;
+var SESSION_POLL_MS = 2000; // checking for a pause: a local read, no request
+var sessionTimer = null;
+var sessionPoll = null;
+var sessionChain = Promise.resolve();
+// Whether this run has played anything (onTrackStarted), whether it was
+// playing at the last check, and the last record sent (to skip repeats).
+var sessionPlayed = false;
+var sessionWasPlaying = false;
+var sessionLastSent = null;
+var sessionPublished = false;
+
+function canShareSession() {
+  return !!(api.playback && typeof api.playback.getQueue === "function" && typeof api.playback.onQueueChanged === "function" && typeof api.playback.isPlaying === "function");
+}
+
+function sessionOn() {
+  return !!(api && state && state.shareSession && state.token && canShareSession());
+}
+
+function newDeviceId() {
+  return base64url(randomBytes(12));
+}
+
+// What the record calls this computer.
+function deviceName() {
+  var ua = typeof navigator !== "undefined" && navigator && navigator.userAgent ? String(navigator.userAgent) : "";
+  if (/Macintosh|Mac OS X/.test(ua)) return "Vibo on Mac";
+  if (/Windows/.test(ua)) return "Vibo on Windows";
+  if (/Linux/.test(ua)) return "Vibo on Linux";
+  return "Vibo desktop";
+}
+
+// A server track's path: subsonic://host[:port][/path]/<id> (the app's
+// PATH_EXPR). The scheme isn't kept there, which is why the server compares
+// addresses without one.
+function serverRef(path) {
+  var m = /^(subsonic|jellyfin):\/\/(.+)\/([^\/]+)$/.exec(String(path || ""));
+  return m ? { kind: m[1], address: m[2], itemId: m[3] } : null;
+}
+
+function sessionEntry(t, servers) {
+  var title = t.title || (t.path ? String(t.path).split(/[\/\\]/).pop() : "") || "Untitled";
+  var entry = {
+    title: title,
+    artistName: t.artist_name || null,
+    albumName: t.album_title || null,
+    albumArtistName: t.album_artist_name || null,
+    durationSecs: typeof t.duration_secs === "number" && t.duration_secs > 0 ? t.duration_secs : null,
+  };
+  if (t.media_type === "video" || t.media_type === "audio") entry.mediaType = t.media_type;
+  var ref = serverRef(t.path);
+  if (ref) {
+    var key = ref.kind + "|" + ref.address.toLowerCase();
+    var server = servers.byKey[key];
+    if (!server) {
+      server = { ref: "s" + (servers.list.length + 1), kind: ref.kind, address: ref.address };
+      servers.byKey[key] = server;
+      servers.list.push(server);
+    }
+    entry.server = { ref: server.ref, itemId: ref.itemId };
+  }
+  return entry;
+}
+
+// The record for the queue as it stands, or null when nothing is playing.
+function buildSession(q, playing, position) {
+  var tracks = q && Array.isArray(q.tracks) ? q.tracks : [];
+  var index = q && typeof q.index === "number" ? q.index : -1;
+  if (!tracks.length || index < 0 || index >= tracks.length) return null;
+  var start = Math.max(0, index - SESSION_AROUND);
+  var end = Math.min(tracks.length, index + SESSION_AROUND + 1);
+  var servers = { list: [], byKey: {} };
+  var entries = tracks.slice(start, end).map(function (t) {
+    return sessionEntry(t, servers);
+  });
+  var pos = Number(position);
+  return {
+    deviceId: state.deviceId,
+    deviceName: deviceName(),
+    state: playing ? "playing" : "paused",
+    positionSecs: isFinite(pos) && pos > 0 ? Math.min(pos, 86400) : 0,
+    index: index - start,
+    queueIndex: index,
+    queueLength: tracks.length,
+    servers: servers.list,
+    entries: entries,
+  };
+}
+
+// What makes two records the same send: a playing one's position moves on
+// by itself, so it isn't part of it.
+function sessionSignature(body) {
+  var copy = Object.assign({}, body);
+  if (copy.state === "playing") delete copy.positionSecs;
+  return JSON.stringify(copy);
+}
+
+function sendSessionNow() {
+  if (sessionTimer) clearTimeout(sessionTimer);
+  sessionTimer = null;
+  sessionChain = sessionChain
+    .then(function () {
+      if (!sessionOn() || !sessionPlayed) return;
+      var playing = api.playback.isPlaying();
+      var body = buildSession(api.playback.getQueue(), playing, api.playback.getPosition());
+      if (!body) return forgetSession();
+      var sig = sessionSignature(body);
+      if (sig === sessionLastSent) return;
+      return request("PUT", "/v1/me/session", body, true).then(function () {
+        sessionLastSent = sig;
+        sessionPublished = true;
+      });
+    })
+    .catch(function (e) {
+      // Background work nobody waits on: the log, not a toast.
+      api && api.log("warn", "Couldn't update your listening session on Viboplr Community: " + errorText(e));
+    });
+  return sessionChain;
+}
+
+function scheduleSession() {
+  if (!sessionOn() || !sessionPlayed) return;
+  if (sessionTimer) clearTimeout(sessionTimer);
+  sessionTimer = setTimeout(sendSessionNow, SESSION_DEBOUNCE_MS);
+}
+
+// The queue was cleared, or the switch turned off: drop this computer's
+// record — only if it is still this computer's, so another device's stays.
+function forgetSession() {
+  if (!state.token || !state.deviceId || !sessionPublished) return Promise.resolve();
+  sessionPublished = false;
+  sessionLastSent = null;
+  return request("DELETE", "/v1/me/session?deviceId=" + encodeURIComponent(state.deviceId), undefined, true).then(function () {});
+}
+
+// Pause and resume: a local read every two seconds while the switch is on.
+function checkSessionPause() {
+  if (!sessionOn()) return;
+  var playing = !!api.playback.isPlaying();
+  if (playing === sessionWasPlaying) return;
+  sessionWasPlaying = playing;
+  if (sessionPlayed) sendSessionNow();
+}
+
+function startSessionWatch() {
+  if (sessionPoll || !sessionOn()) return;
+  sessionWasPlaying = !!api.playback.isPlaying();
+  sessionPoll = setInterval(checkSessionPause, SESSION_POLL_MS);
+}
+
+function stopSessionWatch() {
+  if (sessionPoll) clearInterval(sessionPoll);
+  sessionPoll = null;
+  if (sessionTimer) clearTimeout(sessionTimer);
+  sessionTimer = null;
+}
+
+function onSessionTrackStarted() {
+  sessionPlayed = true;
+  sessionWasPlaying = true;
+  scheduleSession();
+}
+
+function setShareSession(on) {
+  state.shareSession = !!on;
+  return api.storage.set("shareSession", state.shareSession).then(function () {
+    if (state.shareSession) {
+      startSessionWatch();
+      if (sessionPlayed) sendSessionNow();
+    } else {
+      stopSessionWatch();
+      sessionChain = sessionChain.then(forgetSession).catch(function (e) {
+        api && api.log("warn", "Couldn't remove your listening session from Viboplr Community: " + errorText(e));
+      });
+    }
+    render();
+  });
+}
+
+function sessionNodes() {
+  if (!canShareSession()) {
+    return [{ type: "text", className: "ds-muted", content: "Continuing on another device needs a newer Viboplr." }];
+  }
+  var nodes = [
+    {
+      type: "settings-row",
+      label: "Continue on my other devices",
+      description:
+        "Keeps a private note on Viboplr Community of what this computer is playing — the song, where you paused, and up to 30 songs either side of it — so Vibo Mobile can pick up where you left off. Only you can see it. It's updated when the song changes, the queue is edited, or you pause, and forgotten after a day.",
+      control: { type: "toggle", label: "", action: "toggle-share-session", checked: state.shareSession && !!state.token, disabled: !state.token },
+    },
+  ];
+  if (!state.token) nodes.push({ type: "text", className: "ds-muted", content: "Sign in to continue on your other devices." });
+  return nodes;
+}
+
+// ---------------------------------------------------------------------------
 // Shared cue sheets in Now Playing
 // ---------------------------------------------------------------------------
 // While Now Playing is on screen (api.ui.getContext — the window visible, not
@@ -3447,7 +3677,7 @@ function settingsNodes() {
   return [
     { type: "section", title: "Account", children: accountNodes() },
     { type: "section", title: "While you listen", children: lyricsProviderNodes().concat(cueSuggestNodes()) },
-    { type: "section", title: "Send from Viboplr", children: scrobbleNodes().concat(likeSyncNodes()) },
+    { type: "section", title: "Send from Viboplr", children: scrobbleNodes().concat(likeSyncNodes(), sessionNodes()) },
     { type: "section", title: "Share with Viboplr Community", children: autoPublishNodes().concat(waveformNodes()) },
   ];
 }
@@ -3546,6 +3776,10 @@ var ACTIONS = {
   "toggle-sync-likes": function (p) {
     if (!state.token) return Promise.resolve(render());
     return setSyncLikes(p && p.value);
+  },
+  "toggle-share-session": function (p) {
+    if (!state.token) return Promise.resolve(render());
+    return setShareSession(p && p.value);
   },
   "toggle-share-waveforms": function (p) {
     if (!state.token) return Promise.resolve(render());
@@ -3652,8 +3886,10 @@ function activate(pluginApi) {
     api.playback.onTrackStarted(function () {
       // A new song while Now Playing is already up.
       checkSharedCuesNow();
+      if (canShareSession()) onSessionTrackStarted();
     });
   }
+  if (canShareSession()) api.playback.onQueueChanged(scheduleSession);
   // Now Playing coming on screen (the view, fullscreen, or the window returning).
   if (canSuggestCues()) api.ui.onContextChanged(checkSharedCues);
   if (canSyncLikes()) api.library.onLikeChanged(onLikeChanged);
@@ -3680,6 +3916,8 @@ function activate(pluginApi) {
     api.storage.get("autoPublish"),
     api.storage.get("autoQueue"),
     api.storage.get("autoSent"),
+    api.storage.get("shareSession"),
+    api.storage.get("deviceId"),
   ]).then(function (vals) {
     var session = vals[0];
     if (session && session.token) {
@@ -3710,6 +3948,13 @@ function activate(pluginApi) {
       })
       .concat(state.autoQueue);
     state.autoSent = Object.assign(vals[12] && typeof vals[12] === "object" ? vals[12] : {}, state.autoSent);
+    state.shareSession = vals[13] !== false;
+    if (typeof vals[14] === "string" && vals[14]) {
+      state.deviceId = vals[14];
+    } else {
+      state.deviceId = newDeviceId();
+      return api.storage.set("deviceId", state.deviceId);
+    }
   });
   // The waveform handlers above can be called before this lands.
   state.restored = restored;
@@ -3720,6 +3965,8 @@ function activate(pluginApi) {
     if (api) sendPlaysAndReport();
     // Lyrics and cue sheets left waiting by the last run.
     if (api) kickAutoPublish(FIRST_LOAD_DELAY_MS);
+    // Watch for pauses; nothing is sent until something plays.
+    if (api) startSessionWatch();
   });
   restored
     .catch(function (e) {
@@ -3742,6 +3989,10 @@ function deactivate() {
   firstLoadTimer = null;
   if (playRetryTimer) clearTimeout(playRetryTimer);
   playRetryTimer = null;
+  stopSessionWatch();
+  sessionPlayed = false;
+  sessionPublished = false;
+  sessionLastSent = null;
   if (state && state.autoTimer) clearTimeout(state.autoTimer);
   if (state) state.autoTimer = null;
   playSending = null;
@@ -3775,4 +4026,6 @@ return {
   _state: function () {
     return state;
   },
+  _buildSession: buildSession,
+  _serverRef: serverRef,
 };
