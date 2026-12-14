@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.14.0
 - **Continue on your other devices.** While you're signed in, Viboplr keeps a private note on Viboplr Community of what this computer is playing: the song, up to 30 songs either side of it, where it sits in the queue, and where you paused. Vibo Mobile can then pick up where you left off. It's updated when the song changes, the queue is edited, or you pause or resume, and nothing is sent until you actually play something, so opening Viboplr doesn't replace what you were playing on your phone. Only you can see the note, and Community forgets it after a day. A song from your Subsonic or Jellyfin server carries the server's address and the song's id there, so the phone plays the very same file. Everything else is sent as title, artist, album and length only, never a file path. Switch it off in Extensions → Viboplr Community → *Send from Viboplr*; switching off removes the note. Needs the Community server's `/v1/me/session`.
 - **…and the other way round.** On a Viboplr that shows a "Continue from …" card (Vibo Mobile's Home), the plugin hands it the session another of your devices left (`api.continuity.onFetch`), never this device's own.
 
