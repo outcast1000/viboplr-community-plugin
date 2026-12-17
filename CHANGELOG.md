@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.15.0
 - **Your history on every device.** Songs you play on your other devices signed in to the same account are now added to this device's history, so Most played, your mixes and radio count everything you listened to. Each device reads back the plays the others sent (*Send my plays* has to be on there), never its own, and checks every few minutes. It's on by default and starts from now; switch it off in Extensions → Viboplr Community → *Your history on every device*. A play the history already has is not added twice, and deleting plays doesn't carry over. Needs the Community server's `/v1/me/plays/feed`, and a Viboplr with `api.library.recordHistoryPlaysBatch`.
 - **Merge past plays.** A button in the same section sends every play in this device's history to your Community history, and brings in the plays your other devices sent before. It runs only when you press it, and pressing it again doesn't count anything twice. Merged plays stay private: Community's public totals and charts don't count them. Needs the server's `/v1/me/plays/import`.
 - **Plays from Vibo Mobile keep their time.** A play the phone hands over when the app wakes up is sent with the time it started, not a time worked out from whatever is playing then.
