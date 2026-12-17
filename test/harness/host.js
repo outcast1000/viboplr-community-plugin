@@ -10,7 +10,7 @@
 // `history: true` adds the play history (getHistoryPlaysPage,
 // recordHistoryPlaysBatch) over `host.history`; off by default, since the
 // plugin then pulls on an interval.
-function makeHost({ route, current = null, queue = [], appVersion = "1.0.94", waveforms = true, uiContext = null, changeEvents = true, listening = false, history = false } = {}) {
+function makeHost({ route, current = null, queue = [], appVersion = "1.0.94", waveforms = true, uiContext = null, changeEvents = true, listening = false, history = false, likes = false } = {}) {
   const host = {
     requests: [],
     opened: [],
@@ -59,11 +59,17 @@ function makeHost({ route, current = null, queue = [], appVersion = "1.0.94", wa
     libraryTracks: [],
     // The play history, with `history: true`: { id, played_at, display_title, display_artist }.
     history: [],
+    // The like store, with `likes: true`: key → { kind, name, artistName, liked, updatedAt },
+    // and every applyLikes call.
+    likeStore: new Map(),
+    appliedLikes: [],
   };
   let nextPlaylistId = 1;
   const key = (title, artist) =>
     `track:${String(artist || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "")}:${String(title).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "")}`;
   let clock = 1000;
+  // The like store's key for a thing (with `likes: true`).
+  host.likeKey = (kind, name, artistName) => kind + ":" + key(name, kind === "track" || kind === "album" ? artistName : "");
 
   host.api = {
     appVersion,
@@ -158,6 +164,28 @@ function makeHost({ route, current = null, queue = [], appVersion = "1.0.94", wa
                 imported++;
               }
               return { imported, skipped };
+            },
+          }
+        : {}),
+      ...(likes
+        ? {
+            listLikes: async () => [...host.likeStore.values()].map((l) => ({ ...l })),
+            // The app's newer-wins apply: no rating removes an older like.
+            applyLikes: async (rows) => {
+              host.appliedLikes.push(rows);
+              let n = 0;
+              for (const r of rows) {
+                const k = host.likeKey(r.kind, r.name, r.artistName);
+                const have = host.likeStore.get(k);
+                if (have && have.updatedAt >= r.updatedAt) continue;
+                if (r.liked === 0) {
+                  if (have) { host.likeStore.delete(k); n++; }
+                  continue;
+                }
+                if (!have || have.liked !== r.liked) n++;
+                host.likeStore.set(k, { kind: r.kind, name: r.name, artistName: r.artistName ?? null, liked: r.liked, updatedAt: r.updatedAt });
+              }
+              return n;
             },
           }
         : {}),

@@ -28,8 +28,8 @@
     "cues:read": "Check for a cue sheet before an import replaces it, read yours to publish it, and notice new ones to publish them automatically (when on)",
     "cues:write": "Install a shared cue sheet you chose to import",
     "playback:read": "Find what's shared for the playing song, send plays, look up or share its waveform, and note what's playing for your other devices (when on)",
-    "library:read": "Read playlists and cached lyrics you publish, match songs to your library, send likes, notice new synced lyrics to publish them (when on), and read your play history when you merge it with your other devices'",
-    "library:write": "Save a mixtape you chose to your playlists, replace it with its newer version when you update it, and add the plays your other devices sent to your history (when on)",
+    "library:read": "Read playlists and cached lyrics you publish, match songs to your library, send likes, notice new synced lyrics to publish them (when on), read your play history when you merge it with your other devices', and read your likes to keep them the same on your other devices (when on)",
+    "library:write": "Save a mixtape you chose to your playlists, replace it with its newer version when you update it, add the plays your other devices sent to your history, and apply the likes you made on your other devices (when on)",
     "lyrics:write": "Make shared synced lyrics you chose to import the song's lyrics",
     "plugins:call": "Get a song's synced lyrics from your lyrics providers to publish them, and again when you undo an import",
     "ui:read": "Offer a shared cue sheet only while Now Playing is on your screen, not for every song played in the background"
