@@ -108,7 +108,7 @@ test("no view of its own: a settings panel, and what you shared is on the websit
   await flush();
   assert.ok(host.views.length > 0 && host.views.every((v) => v.id === "community-settings"), "only the settings panel is drawn");
   const panel = host.lastView();
-  assert.deepEqual(nodes(panel, "section").map((s) => s.title), ["Account", "While you listen", "Send from Viboplr", "Share with Viboplr Community"]);
+  assert.deepEqual(nodes(panel, "section").map((s) => s.title), ["Account", "While you listen", "Send from Viboplr", "Your history on every device", "Share with Viboplr Community"]);
   assert.ok(nodes(panel, "button").some((b) => b.label === "Open my page" && b.action === "open-my-page"));
   await host.actions["open-my-page"]();
   assert.equal(host.opened.at(-1), "https://community.viboplr.com/me");
@@ -270,6 +270,8 @@ test("a play handed over is sent, with when it started, and reported as sent", a
   assert.deepEqual({ ...sent, playedAt: 0 }, { title: "Jóga", artistName: "Björk", albumName: "Homogenic", albumArtistName: "Björk", playedAt: 0 });
   assert.ok(Math.abs(sent.playedAt - (before - 152)) <= 1, "the play started 152 s before the threshold");
   assert.deepEqual(host.storage.get("playQueue"), [], "sent plays leave the queue");
+  const [body] = host.requests.filter((r) => r.url.endsWith("/v1/plays")).map((r) => JSON.parse(r.init.body));
+  assert.equal(body.deviceId, host.storage.get("deviceId"), "the plays name this device, so its own feed leaves them out");
   assert.match(JSON.stringify(nodes(host.lastView(), "text")), /All your plays are sent/);
   assert.ok(!nodes(host.lastView(), "toggle").some((n) => n.action === "toggle-scrobble"), "no switch of its own");
   // A song with no artist isn't a scrobble the server can take.
@@ -519,4 +521,16 @@ test("importing lyrics from the tab over the song's own synced lyrics asks first
   await flush(10);
   assert.equal(host.lyricsSaves.at(-1).lyrics.text, "[00:01.00]theirs");
   assert.ok(undo(), "the tab was redrawn with Undo");
+});
+
+// Vibo Mobile hands plays over when its app wakes, long after they counted:
+// the play says when it started, and that wins over the position (which is
+// some later song's).
+test("a play that says when it started is sent at that time", async () => {
+  const { host } = await setup({ session: SIGNED_IN });
+  host.position = 40;
+  const started = Math.floor(Date.now() / 1000) - 3 * 3600;
+  await host.trackScrobbled({ ...PLAYED, played_at: started });
+  const [body] = host.requests.filter((r) => r.url.endsWith("/v1/plays")).map((r) => JSON.parse(r.init.body));
+  assert.equal(body.plays[0].playedAt, started);
 });

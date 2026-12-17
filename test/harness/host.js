@@ -7,7 +7,10 @@
 // `listening: true` adds what the listening session reads (isPlaying,
 // onQueueChanged, the queue's index); off by default, since the plugin then
 // polls for pauses and a test that never deactivates would never exit.
-function makeHost({ route, current = null, queue = [], appVersion = "1.0.94", waveforms = true, uiContext = null, changeEvents = true, listening = false } = {}) {
+// `history: true` adds the play history (getHistoryPlaysPage,
+// recordHistoryPlaysBatch) over `host.history`; off by default, since the
+// plugin then pulls on an interval.
+function makeHost({ route, current = null, queue = [], appVersion = "1.0.94", waveforms = true, uiContext = null, changeEvents = true, listening = false, history = false } = {}) {
   const host = {
     requests: [],
     opened: [],
@@ -54,6 +57,8 @@ function makeHost({ route, current = null, queue = [], appVersion = "1.0.94", wa
     position: 0,
     // What api.library.ftsTracks finds (library Track rows).
     libraryTracks: [],
+    // The play history, with `history: true`: { id, played_at, display_title, display_artist }.
+    history: [],
   };
   let nextPlaylistId = 1;
   const key = (title, artist) =>
@@ -130,6 +135,32 @@ function makeHost({ route, current = null, queue = [], appVersion = "1.0.94", wa
       playTracks: (tracks, startIndex, context) => host.plays.push({ tracks, startIndex, context }),
     },
     library: {
+      ...(history
+        ? {
+            // Newest first, keyset-paged like the app's get_history_plays_page.
+            getHistoryPlaysPage: async ({ beforeTs = null, beforeId = null, limit = 20000 } = {}) =>
+              host.history
+                .filter((p) => beforeTs === null || p.played_at < beforeTs || (p.played_at === beforeTs && beforeId !== null && p.id < beforeId))
+                .sort((a, b) => b.played_at - a.played_at || b.id - a.id)
+                .slice(0, limit)
+                .map((p) => ({ ...p })),
+            // The app's import: a play already there at that exact time is skipped.
+            recordHistoryPlaysBatch: async (plays) => {
+              let imported = 0;
+              let skipped = 0;
+              for (const p of plays) {
+                const k = key(p.track, p.artist);
+                if (host.history.some((h) => key(h.display_title, h.display_artist) === k && h.played_at === p.playedAt)) {
+                  skipped++;
+                  continue;
+                }
+                host.history.push({ id: host.history.length + 1, played_at: p.playedAt, display_title: p.track, display_artist: p.artist || null });
+                imported++;
+              }
+              return { imported, skipped };
+            },
+          }
+        : {}),
       ftsTracks: async () => structuredClone(host.libraryTracks),
       // The app's name match, folded like it is: host.owned holds "artist|title".
       findTrack: async ({ title, artist }) => {
