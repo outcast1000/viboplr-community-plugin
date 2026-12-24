@@ -1,7 +1,7 @@
 {
   "id": "community",
   "name": "Viboplr Community",
-  "version": "1.15.0",
+  "version": "1.16.0",
   "author": "Viboplr",
   "description": "Viboplr Community inside the app: a Community tab on every song, album and artist page — its likes, and the cue sheets and synced lyrics others shared, to import — synced lyrics for songs your other lyrics providers don't have (Settings → Providers), plus publishing your own cue sheets, synced lyrics and saved playlists (right-click), and taking a cue sheet, lyrics or mixtape from the website into the app. Browsing, and everything you shared, is on the website. Sign in with GitHub to share or like; importing needs no account.",
   "minAppVersion": "1.0.97",
@@ -20,7 +20,8 @@
     "library:write",
     "lyrics:write",
     "plugins:call",
-    "ui:read"
+    "ui:read",
+    "saved:sync"
   ],
   "permissionReasons": {
     "network:community.viboplr.com": "Browse and import what's shared, find shared synced lyrics, publish yours, and send plays, likes, waveforms and what's playing (each when on)",
@@ -32,7 +33,8 @@
     "library:write": "Save a mixtape you chose to your playlists, replace it with its newer version when you update it, add the plays your other devices sent to your history, and apply the likes you made on your other devices (when on)",
     "lyrics:write": "Make shared synced lyrics you chose to import the song's lyrics",
     "plugins:call": "Get a song's synced lyrics from your lyrics providers to publish them, and again when you undo an import",
-    "ui:read": "Offer a shared cue sheet only while Now Playing is on your screen, not for every song played in the background"
+    "ui:read": "Offer a shared cue sheet only while Now Playing is on your screen, not for every song played in the background",
+    "saved:sync": "Keep what your plugins save for you, such as favorite radio stations, the same on your other devices (when on)"
   },
   "contributes": {
     "scrobbler": {

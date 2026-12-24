@@ -10,7 +10,7 @@
 // `history: true` adds the play history (getHistoryPlaysPage,
 // recordHistoryPlaysBatch) over `host.history`; off by default, since the
 // plugin then pulls on an interval.
-function makeHost({ route, current = null, queue = [], appVersion = "1.0.94", waveforms = true, uiContext = null, changeEvents = true, listening = false, history = false, likes = false } = {}) {
+function makeHost({ route, current = null, queue = [], appVersion = "1.0.94", waveforms = true, uiContext = null, changeEvents = true, listening = false, history = false, likes = false, saved = false } = {}) {
   const host = {
     requests: [],
     opened: [],
@@ -63,6 +63,10 @@ function makeHost({ route, current = null, queue = [], appVersion = "1.0.94", wa
     // and every applyLikes call.
     likeStore: new Map(),
     appliedLikes: [],
+    // api.saved, with `saved: true`: "collection\nkey" → { collection, key,
+    // value (null = removed), changedAt }, and every sync.apply call.
+    savedStore: new Map(),
+    appliedSaved: [],
   };
   let nextPlaylistId = 1;
   const key = (title, artist) =>
@@ -73,6 +77,33 @@ function makeHost({ route, current = null, queue = [], appVersion = "1.0.94", wa
 
   host.api = {
     appVersion,
+    ...(saved
+      ? {
+          saved: {
+            sync: {
+              listAll: async () => [...host.savedStore.values()].map((i) => ({ ...i })),
+              // The app's newer-wins apply.
+              apply: async (items) => {
+                host.appliedSaved.push(items);
+                let n = 0;
+                for (const i of items) {
+                  const k = i.collection + "\n" + i.key;
+                  const have = host.savedStore.get(k);
+                  if (have && have.changedAt >= i.changedAt) continue;
+                  if (JSON.stringify(have ? have.value : null) !== JSON.stringify(i.value)) n++;
+                  host.savedStore.set(k, { ...i });
+                }
+                return n;
+              },
+              // The test plays a plugin: host.savedChanged(item) is a change made here.
+              onLocalChange: (handler) => {
+                host.savedChanged = handler;
+                return () => {};
+              },
+            },
+          },
+        }
+      : {}),
     log: (level, message) => host.logs.push({ level, message }),
     network: {
       fetch: async (url, init = {}) => {

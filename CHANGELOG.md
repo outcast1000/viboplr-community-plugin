@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.16.0
+- **Same saved items on all your devices.** What your plugins save for you through Viboplr, starting with Live Radio's favorite stations, is now the same on your other devices signed in to the same account. Star a station on the computer and it's a favorite on the phone, and removing it removes it everywhere. The newest change wins, and two devices that each add something keep both. The first time, what you already have on each device is merged. It's on by default; switch it off in Extensions → Viboplr Community → *Your history on every device*. Private: nobody else can read it. Changes made offline wait and go when Community can be reached. Needs the Community server's `/v1/me/saved`, and a Viboplr with saved items (`api.saved`); on an older Viboplr the switch doesn't show.
+- Asks for one more permission, `saved:sync`, to read and apply what plugins save.
+
 ## v1.15.0
 - **Your history on every device.** Songs you play on your other devices signed in to the same account are now added to this device's history, so Most played, your mixes and radio count everything you listened to. Each device reads back the plays the others sent (*Send my plays* has to be on there), never its own, and checks every few minutes. It's on by default and starts from now; switch it off in Extensions → Viboplr Community → *Your history on every device*. A play the history already has is not added twice, and deleting plays doesn't carry over. Needs the Community server's `/v1/me/plays/feed`, and a Viboplr with `api.library.recordHistoryPlaysBatch`.
 - **Merge past plays.** A button in the same section sends every play in this device's history to your Community history, and brings in the plays your other devices sent before. It runs only when you press it, and pressing it again doesn't count anything twice. Merged plays stay private: Community's public totals and charts don't count them. Needs the server's `/v1/me/plays/import`.
