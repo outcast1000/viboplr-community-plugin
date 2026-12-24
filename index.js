@@ -116,28 +116,21 @@ function freshState() {
     // Send the likes made in the app to Community. On by default (owner
     // decision, 2026-10-11): only an explicit switch-off is stored as false.
     syncLikes: true,
-    // The same likes on every device: this device's likes, dislikes and "no
-    // rating"s kept in step with the member's other devices through their
-    // private ratings on Community (PUT /v1/me/ratings + its feed). On by
-    // default (owner decision, 2026-12-17): only a switch-off is stored.
+    // The same likes, and the same saved items (api.saved: Live Radio's
+    // favorite stations, …), on every device: kept in step with the member's
+    // other devices through their private store on Community (PUT
+    // /v1/me/saved + its feed; likes are its "core/likes"). Each on by default
+    // (owner decision, 2026-12-17 / 2026-12-24): only a switch-off is stored.
     sameLikes: true,
-    // Changes made here not yet on Community, saved: { kind, name,
-    // artistName, rating, changedAt }. Pulled changes wait until it's empty.
-    likesOutbox: [],
-    // The ratings feed read up to (saved), and whether this device's whole
-    // like store was merged in once (saved; false again after a switch-off).
-    likesCursor: 0,
-    likesMerged: false,
-    // The same saved items on every device (api.saved: Live Radio's favorite
-    // stations, …) through the member's private store on Community
-    // (PUT /v1/me/saved + its feed). On by default, like the same likes: only
-    // a switch-off is stored.
     sameSaved: true,
-    // Changes made here not yet on Community, saved: { collection, key,
-    // value (null = removed), changedAt (ms) }. Pulled changes wait until
-    // it's empty for the items in it.
-    savedOutbox: [],
-    savedCursor: 0,
+    // Changes made here not yet on Community, likes and saved items alike,
+    // saved: { collection, key, value, changedAt (ms), publish? }.
+    syncOutbox: [],
+    // The feed read up to (saved), and whether this device's whole like store
+    // / saved items were merged in once (saved; false again after a
+    // switch-off).
+    syncCursor: 0,
+    likesMerged: false,
     savedMerged: false,
     // Keep a private record of what this computer plays (PUT /v1/me/session),
     // so Vibo Mobile can offer to continue it. On by default, like likes:
@@ -578,8 +571,7 @@ function saveSession() {
 
 function sessionLost() {
   stopHistoryWatch();
-  stopLikesWatch();
-  stopSavedWatch();
+  stopDeviceSync();
   state.token = null;
   state.user = null;
   saveSession().catch(function (e) {
@@ -749,8 +741,7 @@ function completeSignIn(data) {
       kickAutoPublish(0);
       startSessionWatch();
       startHistoryWatch();
-      startLikesWatch();
-      startSavedWatch();
+      startDeviceSync();
       if (sessionPlayed) sendSessionNow();
       return Promise.all([redrawTabs(true), sendPlaysAndReport()]);
     })
@@ -771,8 +762,7 @@ function signOut() {
     .then(function () {
       stopSessionWatch();
       stopHistoryWatch();
-      stopLikesWatch();
-      stopSavedWatch();
+      stopDeviceSync();
       sessionPublished = false;
       sessionLastSent = null;
       state.token = null;
@@ -2526,9 +2516,13 @@ function sendRating(method, body) {
 }
 
 function onLikeChanged(change) {
-  if (state) queueLikeForDevices(change);
-  if (!state || !state.syncLikes || !state.token) return;
+  if (!state) return;
   var send = likeRequest(change);
+  // With the same likes on, a like to make public rides the private copy: the
+  // server sets the public like too.
+  var publish = !!(send && state.syncLikes && state.token && sameLikesOn() && !dislikesUnsupported);
+  if (queueLikeForDevices(change, publish)) return;
+  if (!state.syncLikes || !state.token) return;
   if (!send) return;
   var method = send.method;
   var body = { kind: change.kind, name: change.name, artistName: change.artistName || null };
@@ -2555,269 +2549,50 @@ function onLikeChanged(change) {
 }
 
 // ---------------------------------------------------------------------------
-// The same likes on every device
+// The same likes and saved items on every device
 // ---------------------------------------------------------------------------
 //
-// Private, and apart from the public likes above: every like, dislike and
-// "no rating" this device makes (songs, albums, artists and tags) is kept in
-// the member's own ratings on Community (PUT /v1/me/ratings), with the time
-// it was made; each device reads the changes the others sent
-// (GET /v1/me/ratings/changes, its own left out) and applies them
-// (api.library.applyLikes) — the newest change wins on the server and on
-// every device. Applying fires no like:changed, so nothing comes back.
+// Private, and apart from the public likes above. One engine carries two kinds
+// of thing through the member's private store on Community (PUT /v1/me/saved
+// and its feed, GET /v1/me/saved/changes):
 //
-// The first time (and after the switch was off) the whole like store is sent
-// and the whole feed applied: an automatic merge (owner decision,
-// 2026-12-17). Changes made here wait in a saved outbox, and pulled changes
-// are applied only once it's empty — the app keeps no record of a "no
-// rating", so a remote like older than a removal still on its way here would
-// otherwise bring the like back.
+// - likes: every like, dislike and "no rating" this device makes (songs,
+//   albums, artists and tags), as items of the server-defined collection
+//   "core/likes", applied on the other devices with api.library.applyLikes;
+// - saved items: what plugins save through the host (api.saved: Live Radio's
+//   favorite stations, …), applied with api.saved.sync.apply.
+//
+// Each is switched on and off on its own (Same likes / Same saved items). The
+// newest change of an item wins, on the server and on every device; applying
+// fires no like:changed / local change, so nothing comes back. Changes made
+// here wait in a saved outbox, and a pulled change to an item still waiting
+// here is left alone — the app keeps no record of a "no rating", so a remote
+// like older than a removal still on its way would otherwise bring it back.
+// The first time a kind is on (and after it was off) everything of that kind
+// here goes up and the whole feed comes down: an automatic merge (owner
+// decision, 2026-12-17).
+//
+// A like made here while "Send my likes" is on rides the same request with
+// `publish`, and the server sets the public like too (one request per change,
+// not two). The likes used to travel through /v1/me/ratings, which the server
+// keeps in step with "core/likes" for older plugin versions.
 
-var LIKES_SYNC_INTERVAL_MS = 5 * 60 * 1000;
-var LIKES_SYNC_DEBOUNCE_MS = 3000;
-var LIKES_BATCH = 500; // the server's per-request maximum
-var LIKES_OUTBOX_MAX = 5000;
-var likesTimer = null;
-var likesDebounce = null;
-var likesRunning = null;
-// The last sync, for the settings line: { at, applied } or { at, error }.
-var likesLast = null;
+var SYNC_INTERVAL_MS = 5 * 60 * 1000;
+var SYNC_DEBOUNCE_MS = 3000;
+var SYNC_BATCH = 500; // the server's per-request maximum
+var SYNC_OUTBOX_MAX = 5000;
+var LIKES_COLLECTION = "core/likes";
+var syncTimer = null;
+var syncDebounce = null;
+var syncRunning = null;
+// The last sync, for the settings lines: { at, likes, saved } or { at, error }.
+var syncLast = null;
+
+var SHARED_LIKE_KINDS = { track: true, album: true, artist: true, tag: true };
 
 function canShareLikes() {
   return !!(api.library && typeof api.library.listLikes === "function" && typeof api.library.applyLikes === "function");
 }
-
-function sameLikesOn() {
-  return !!(api && state && state.sameLikes && state.token && state.deviceId && canShareLikes());
-}
-
-var SHARED_LIKE_KINDS = { track: true, album: true, artist: true, tag: true };
-
-function likeKey(kind, name, artistName) {
-  return kind + "\n" + foldName(name) + "\n" + (kind === "track" || kind === "album" ? foldName(artistName) : "");
-}
-
-function queueLikeForDevices(change) {
-  if (!state.sameLikes || !canShareLikes() || !change || !SHARED_LIKE_KINDS[change.kind] || !change.name) return;
-  var rating = ratingOf(change.liked);
-  if (rating === ratingOf(change.previous)) return;
-  var withArtist = change.kind === "track" || change.kind === "album";
-  var entry = { kind: change.kind, name: change.name, artistName: withArtist ? change.artistName || null : null, rating: rating, changedAt: Math.floor(Date.now() / 1000) };
-  var k = likeKey(entry.kind, entry.name, entry.artistName);
-  // One entry per thing: the latest change is the one that counts.
-  state.likesOutbox = state.likesOutbox.filter(function (e) {
-    return likeKey(e.kind, e.name, e.artistName) !== k;
-  });
-  state.likesOutbox.push(entry);
-  if (state.likesOutbox.length > LIKES_OUTBOX_MAX) state.likesOutbox.splice(0, state.likesOutbox.length - LIKES_OUTBOX_MAX);
-  api.storage.set("likesOutbox", state.likesOutbox).catch(function (e) {
-    api.log("error", "Couldn't save the likes waiting for your other devices: " + errorText(e));
-  });
-  if (likesDebounce) clearTimeout(likesDebounce);
-  likesDebounce = setTimeout(function () {
-    likesDebounce = null;
-    syncLikesNow();
-  }, LIKES_SYNC_DEBOUNCE_MS);
-}
-
-function putRatings(ratings) {
-  var i = 0;
-  function next() {
-    if (!api || i >= ratings.length) return Promise.resolve();
-    var batch = ratings.slice(i, i + LIKES_BATCH);
-    return request("PUT", "/v1/me/ratings", { deviceId: state.deviceId, ratings: batch }, true).then(function () {
-      i += batch.length;
-      return next();
-    });
-  }
-  return next();
-}
-
-// Send what waits here; entries made while it was being sent stay.
-function flushLikesOutbox() {
-  var sending = state.likesOutbox.slice();
-  if (!sending.length) return Promise.resolve();
-  return putRatings(sending).then(function () {
-    if (!api) return;
-    state.likesOutbox = state.likesOutbox.filter(function (e) {
-      return sending.indexOf(e) < 0;
-    });
-    return api.storage.set("likesOutbox", state.likesOutbox);
-  });
-}
-
-// Apply the other devices' changes since the cursor. Resolves with how many
-// changed something here.
-function pullRatings() {
-  var applied = 0;
-  function step() {
-    var path = "/v1/me/ratings/changes?after=" + state.likesCursor + "&excludeDevice=" + encodeURIComponent(state.deviceId) + "&limit=" + LIKES_BATCH;
-    return request("GET", path, undefined, true).then(function (d) {
-      if (!api) return;
-      var latest = Number(d && d.latest) || 0;
-      if (state.likesCursor > latest) {
-        state.likesCursor = 0;
-        return api.storage.set("likesCursor", 0).then(step);
-      }
-      var rows = d && Array.isArray(d.ratings) ? d.ratings : [];
-      if (!rows.length) return;
-      // A thing changed here meanwhile keeps this device's change.
-      var waiting = {};
-      state.likesOutbox.forEach(function (e) {
-        waiting[likeKey(e.kind, e.name, e.artistName)] = true;
-      });
-      var likes = rows
-        .filter(function (r) {
-          return r && SHARED_LIKE_KINDS[r.kind] && r.name && !waiting[likeKey(r.kind, r.name, r.artistName)];
-        })
-        .map(function (r) {
-          return { kind: r.kind, name: r.name, artistName: r.artistName || null, liked: ratingOf(r.rating), updatedAt: Math.floor(Number(r.changedAt) || 0) };
-        });
-      var apply = likes.length ? api.library.applyLikes(likes) : Promise.resolve(0);
-      return apply
-        .then(function (n) {
-          applied += Number(n) || 0;
-          state.likesCursor = Number(rows[rows.length - 1].seq) || latest;
-          return api.storage.set("likesCursor", state.likesCursor);
-        })
-        .then(function () {
-          if (api && d.hasMore) return step();
-        });
-    });
-  }
-  return step().then(function () {
-    return applied;
-  });
-}
-
-// The first time: every like and dislike here goes up (the server keeps the
-// newer of each), then the whole feed comes down.
-function mergeAllLikes() {
-  return api.library.listLikes().then(function (rows) {
-    if (!api) return;
-    var mine = (Array.isArray(rows) ? rows : [])
-      .filter(function (r) {
-        return r && SHARED_LIKE_KINDS[r.kind] && r.name && (r.liked === 1 || r.liked === -1) && isFinite(r.updatedAt);
-      })
-      .map(function (r) {
-        var withArtist = r.kind === "track" || r.kind === "album";
-        return { kind: r.kind, name: r.name, artistName: withArtist ? r.artistName || null : null, rating: r.liked, changedAt: Math.floor(r.updatedAt) };
-      });
-    state.likesCursor = 0;
-    return putRatings(mine).then(function () {
-      api.log("info", "Sent " + plural(mine.length, "like", "likes") + " to keep your devices the same.");
-    });
-  });
-}
-
-function syncLikesNow() {
-  if (likesRunning) return likesRunning;
-  if (!sameLikesOn()) return Promise.resolve();
-  var first = !state.likesMerged;
-  likesRunning = Promise.resolve(state.restored)
-    .then(function () {
-      if (!api) return;
-      return (first ? mergeAllLikes() : Promise.resolve())
-        .then(flushLikesOutbox)
-        .then(pullRatings)
-        .then(function (applied) {
-          if (!api) return;
-          likesLast = { at: Date.now(), applied: applied };
-          if (applied) api.log("info", "Applied " + plural(applied, "like", "likes") + " from your other devices.");
-          if (first) {
-            state.likesMerged = true;
-            return api.storage.set("likesMerged", true);
-          }
-        });
-    })
-    .catch(function (e) {
-      if (!api) return;
-      likesLast = { at: Date.now(), error: errorText(e) };
-      if (e.status !== 401) api.log("warn", "Couldn't keep your likes the same on your other devices: " + errorText(e));
-    })
-    .then(function () {
-      likesRunning = null;
-      render();
-    });
-  return likesRunning;
-}
-
-function startLikesWatch() {
-  if (likesTimer || !sameLikesOn()) return;
-  likesTimer = setInterval(syncLikesNow, LIKES_SYNC_INTERVAL_MS);
-  syncLikesNow();
-}
-
-function stopLikesWatch() {
-  if (likesTimer) clearInterval(likesTimer);
-  likesTimer = null;
-  if (likesDebounce) clearTimeout(likesDebounce);
-  likesDebounce = null;
-}
-
-// Off forgets what waited and asks for a whole merge when it comes back on:
-// changes made while off were never recorded.
-function setSameLikes(on) {
-  state.sameLikes = !!on;
-  var saves = [api.storage.set("sameLikes", state.sameLikes)];
-  if (!state.sameLikes) {
-    stopLikesWatch();
-    state.likesOutbox = [];
-    state.likesMerged = false;
-    saves.push(api.storage.set("likesOutbox", []), api.storage.set("likesMerged", false));
-  }
-  return Promise.all(saves).then(function () {
-    if (state.sameLikes) startLikesWatch();
-    render();
-  });
-}
-
-function sameLikesNodes() {
-  if (!canShareLikes()) {
-    return [{ type: "text", className: "ds-muted", content: "Keeping your likes the same on every device needs a newer Viboplr." }];
-  }
-  var nodes = [
-    {
-      type: "settings-row",
-      label: "Same likes on all my devices",
-      description:
-        "Songs, albums, artists and tags you like or dislike here are liked or disliked on your other devices signed in to this account, and the other way round; No rating clears them everywhere. The newest change wins. The first time, the likes you already have are merged. This copy is private, apart from Send my likes.",
-      control: { type: "toggle", label: "", action: "toggle-same-likes", checked: state.sameLikes && !!state.token, disabled: !state.token },
-    },
-  ];
-  if (!state.token) {
-    nodes.push({ type: "text", className: "ds-muted", content: "Sign in to keep your likes the same on every device." });
-  } else if (state.sameLikes && likesLast && likesLast.error) {
-    nodes.push({ type: "text", className: "ds-muted", content: "Couldn't reach Viboplr Community, trying again in a few minutes: " + likesLast.error });
-  } else if (state.sameLikes && likesRunning && !state.likesMerged) {
-    nodes.push({ type: "text", className: "ds-muted", content: "Merging your likes with your other devices…" });
-  }
-  return nodes;
-}
-
-
-// ---------------------------------------------------------------------------
-// The same saved items on every device
-// ---------------------------------------------------------------------------
-//
-// What plugins save for the member through the host (api.saved: Live Radio's
-// favorite stations, and whatever a plugin keeps there later) goes to the
-// member's private store on Community (PUT /v1/me/saved), and each device
-// applies what the others sent (GET /v1/me/saved/changes, its own left out;
-// api.saved.sync.apply). The newest change of an item wins, on the server and
-// on every device; a removal travels as value null. This plugin never reads
-// into the values. Same machinery as the same likes above: a saved outbox, a
-// cursor, and a merge of everything the first time.
-
-var SAVED_SYNC_INTERVAL_MS = 5 * 60 * 1000;
-var SAVED_SYNC_DEBOUNCE_MS = 3000;
-var SAVED_BATCH = 500; // the server's per-request maximum
-var SAVED_OUTBOX_MAX = 5000;
-var savedTimer = null;
-var savedDebounce = null;
-var savedRunning = null;
-// The last sync, for the settings line: { at, applied } or { at, error }.
-var savedLast = null;
 
 function canShareSaved() {
   return !!(
@@ -2830,12 +2605,46 @@ function canShareSaved() {
   );
 }
 
-function sameSavedOn() {
-  return !!(api && state && state.sameSaved && state.token && state.deviceId && canShareSaved());
+function syncReady() {
+  return !!(api && state && state.token && state.deviceId);
 }
 
-function savedKey(item) {
+function sameLikesOn() {
+  return syncReady() && state.sameLikes && canShareLikes();
+}
+
+function sameSavedOn() {
+  return syncReady() && state.sameSaved && canShareSaved();
+}
+
+// The server's key for a like (it recomputes it; this one only has to agree
+// for the outbox): the app's build_entity_key, folded the same way.
+function keyPart(s) {
+  return String(s || "").trim().toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+}
+
+function likeItemKey(kind, name, artistName) {
+  if (kind === "track" || kind === "album") return kind + ":" + keyPart(artistName) + ":" + keyPart(name);
+  return kind + ":" + keyPart(name);
+}
+
+function syncKey(item) {
   return item.collection + "\n" + item.key;
+}
+
+function isLikeItem(item) {
+  return item.collection === LIKES_COLLECTION;
+}
+
+/** A like or dislike as an item of "core/likes". `changedAt` is milliseconds. */
+function likeItem(kind, name, artistName, rating, changedAtMs, extra) {
+  var withArtist = kind === "track" || kind === "album";
+  var value = { kind: kind, name: name, artistName: withArtist ? artistName || null : null, rating: rating };
+  if (kind === "track" && extra) {
+    value.albumName = extra.albumName || null;
+    value.albumArtistName = extra.albumArtistName || null;
+  }
+  return { collection: LIKES_COLLECTION, key: likeItemKey(kind, name, value.artistName), value: value, changedAt: Math.floor(changedAtMs) };
 }
 
 function savedEntry(item) {
@@ -2847,32 +2656,50 @@ function savedEntry(item) {
   };
 }
 
-function onSavedLocalChange(item) {
-  if (!state.sameSaved || !item || !item.collection || !item.key) return;
-  var entry = savedEntry(item);
-  var k = savedKey(entry);
-  // One entry per item: the latest change is the one that counts.
-  state.savedOutbox = state.savedOutbox.filter(function (e) {
-    return savedKey(e) !== k;
+// One entry per item: the latest change is the one that counts.
+function queueForDevices(entry) {
+  var k = syncKey(entry);
+  state.syncOutbox = state.syncOutbox.filter(function (e) {
+    return syncKey(e) !== k;
   });
-  state.savedOutbox.push(entry);
-  if (state.savedOutbox.length > SAVED_OUTBOX_MAX) state.savedOutbox.splice(0, state.savedOutbox.length - SAVED_OUTBOX_MAX);
-  api.storage.set("savedOutbox", state.savedOutbox).catch(function (e) {
+  state.syncOutbox.push(entry);
+  if (state.syncOutbox.length > SYNC_OUTBOX_MAX) state.syncOutbox.splice(0, state.syncOutbox.length - SYNC_OUTBOX_MAX);
+  api.storage.set("syncOutbox", state.syncOutbox).catch(function (e) {
     api.log("error", "Couldn't save the changes waiting for your other devices: " + errorText(e));
   });
-  if (savedDebounce) clearTimeout(savedDebounce);
-  savedDebounce = setTimeout(function () {
-    savedDebounce = null;
-    syncSavedNow();
-  }, SAVED_SYNC_DEBOUNCE_MS);
+  if (syncDebounce) clearTimeout(syncDebounce);
+  syncDebounce = setTimeout(function () {
+    syncDebounce = null;
+    syncNow();
+  }, SYNC_DEBOUNCE_MS);
 }
 
-function putSaved(items) {
+// A like made in the app. Resolves true when it went into the outbox to be
+// published too (the caller then sends no public like of its own).
+function queueLikeForDevices(change, publish) {
+  if (!state.sameLikes || !canShareLikes() || !change || !SHARED_LIKE_KINDS[change.kind] || !change.name) return false;
+  var rating = ratingOf(change.liked);
+  if (rating === ratingOf(change.previous)) return false;
+  var entry = likeItem(change.kind, change.name, change.artistName, rating, Date.now(), {
+    albumName: change.albumTitle,
+    albumArtistName: change.albumArtistName,
+  });
+  if (publish) entry.publish = true;
+  queueForDevices(entry);
+  return !!publish;
+}
+
+function onSavedLocalChange(item) {
+  if (!state.sameSaved || !item || !item.collection || !item.key || isLikeItem(item)) return;
+  queueForDevices(savedEntry(item));
+}
+
+function putItems(items) {
   var i = 0;
   var skipped = 0;
   function next() {
     if (!api || i >= items.length) return Promise.resolve(skipped);
-    var batch = items.slice(i, i + SAVED_BATCH);
+    var batch = items.slice(i, i + SYNC_BATCH);
     return request("PUT", "/v1/me/saved", { deviceId: state.deviceId, items: batch }, true).then(function (d) {
       skipped += Number(d && d.skipped) || 0;
       i += batch.length;
@@ -2881,53 +2708,80 @@ function putSaved(items) {
   }
   return next().then(function (n) {
     // Over the server's limit, or an item it refused: kept on this device only.
-    if (n && api) api.log("warn", "Viboplr Community didn't keep " + plural(n, "saved item", "saved items") + " (too many, or not valid); they stay on this device.");
+    if (n && api) api.log("warn", "Viboplr Community didn't keep " + plural(n, "change", "changes") + " (too many, or not valid); they stay on this device.");
   });
 }
 
-function flushSavedOutbox() {
-  var sending = state.savedOutbox.slice();
+// Send what waits here; entries made while it was being sent stay, and so do
+// entries of a kind switched off meanwhile (dropped when it is switched off).
+function flushOutbox() {
+  var sending = state.syncOutbox.slice();
   if (!sending.length) return Promise.resolve();
-  return putSaved(sending).then(function () {
+  return putItems(sending).then(function () {
     if (!api) return;
-    state.savedOutbox = state.savedOutbox.filter(function (e) {
+    state.syncOutbox = state.syncOutbox.filter(function (e) {
       return sending.indexOf(e) < 0;
     });
-    return api.storage.set("savedOutbox", state.savedOutbox);
+    // A public like changed the subject's count: forget the cached one.
+    sending.forEach(function (e) {
+      if (!e.publish) return;
+      var entity = { kind: e.value.kind, name: e.value.name, artistName: e.value.artistName || null, albumTitle: e.value.albumName || null };
+      forgetSubject(entity.kind, entity.name, entity.artistName);
+      if (state.tabs[tabKey(entity)]) refreshTab(entity, true);
+    });
+    return api.storage.set("syncOutbox", state.syncOutbox);
   });
 }
 
-// Apply the other devices' changes since the cursor. Resolves with how many
-// changed something here.
-function pullSaved() {
-  var applied = 0;
+// Apply the other devices' changes since the cursor, each kind only while it
+// is on. Resolves with { likes, saved }: how many changed something here.
+function pullChanges() {
+  var applied = { likes: 0, saved: 0 };
   function step() {
-    var path = "/v1/me/saved/changes?after=" + state.savedCursor + "&excludeDevice=" + encodeURIComponent(state.deviceId) + "&limit=" + SAVED_BATCH;
+    var path = "/v1/me/saved/changes?after=" + state.syncCursor + "&excludeDevice=" + encodeURIComponent(state.deviceId) + "&limit=" + SYNC_BATCH;
     return request("GET", path, undefined, true).then(function (d) {
       if (!api) return;
       var latest = Number(d && d.latest) || 0;
-      if (state.savedCursor > latest) {
-        state.savedCursor = 0;
-        return api.storage.set("savedCursor", 0).then(step);
+      if (state.syncCursor > latest) {
+        state.syncCursor = 0;
+        return api.storage.set("syncCursor", 0).then(step);
       }
       var rows = d && Array.isArray(d.items) ? d.items : [];
       if (!rows.length) return;
-      // An item changed here meanwhile keeps this device's change.
       var waiting = {};
-      state.savedOutbox.forEach(function (e) {
-        waiting[savedKey(e)] = true;
+      state.syncOutbox.forEach(function (e) {
+        waiting[syncKey(e)] = true;
       });
-      var items = rows
-        .filter(function (r) {
-          return r && r.collection && r.key && !waiting[savedKey(r)];
-        })
-        .map(savedEntry);
-      var apply = items.length ? api.saved.sync.apply(items) : Promise.resolve(0);
-      return apply
+      var fresh = rows.filter(function (r) {
+        return r && r.collection && r.key && !waiting[syncKey(r)];
+      });
+      var likes = sameLikesOn()
+        ? fresh
+            .filter(function (r) {
+              var v = r.value;
+              return isLikeItem(r) && v && SHARED_LIKE_KINDS[v.kind] && v.name;
+            })
+            .map(function (r) {
+              var v = r.value;
+              return { kind: v.kind, name: v.name, artistName: v.artistName || null, liked: ratingOf(v.rating), updatedAt: Math.floor((Number(r.changedAt) || 0) / 1000) };
+            })
+        : [];
+      var saved = sameSavedOn()
+        ? fresh
+            .filter(function (r) {
+              return !isLikeItem(r) && String(r.collection).indexOf("core/") !== 0;
+            })
+            .map(savedEntry)
+        : [];
+      return Promise.all([
+        likes.length ? api.library.applyLikes(likes) : 0,
+        saved.length ? api.saved.sync.apply(saved) : 0,
+      ])
         .then(function (n) {
-          applied += Number(n) || 0;
-          state.savedCursor = Number(rows[rows.length - 1].seq) || latest;
-          return api.storage.set("savedCursor", state.savedCursor);
+          applied.likes += Number(n[0]) || 0;
+          applied.saved += Number(n[1]) || 0;
+          state.syncCursor = Number(rows[rows.length - 1].seq) || latest;
+          return api.storage.set("syncCursor", state.syncCursor);
         })
         .then(function () {
           if (api && d.hasMore) return step();
@@ -2939,86 +2793,154 @@ function pullSaved() {
   });
 }
 
-// The first time: everything saved here goes up (the server keeps the newer
-// of each), then the whole feed comes down.
+// The first time a kind is on: everything of it here goes up (the server keeps
+// the newer of each), and the feed is read again from the start.
+function mergeAllLikes() {
+  return api.library.listLikes().then(function (rows) {
+    if (!api) return;
+    var mine = (Array.isArray(rows) ? rows : [])
+      .filter(function (r) {
+        return r && SHARED_LIKE_KINDS[r.kind] && r.name && (r.liked === 1 || r.liked === -1) && isFinite(r.updatedAt);
+      })
+      .map(function (r) {
+        return likeItem(r.kind, r.name, r.artistName, r.liked, r.updatedAt * 1000);
+      });
+    state.syncCursor = 0;
+    return putItems(mine).then(function () {
+      api.log("info", "Sent " + plural(mine.length, "like", "likes") + " to keep your devices the same.");
+    });
+  });
+}
+
 function mergeAllSaved() {
   return api.saved.sync.listAll().then(function (rows) {
     if (!api) return;
     var mine = (Array.isArray(rows) ? rows : [])
       .filter(function (r) {
-        return r && r.collection && r.key && isFinite(r.changedAt);
+        return r && r.collection && r.key && isFinite(r.changedAt) && !isLikeItem(r);
       })
       .map(savedEntry);
-    state.savedCursor = 0;
-    return putSaved(mine);
+    state.syncCursor = 0;
+    return putItems(mine);
   });
 }
 
-function syncSavedNow() {
-  if (savedRunning) return savedRunning;
-  if (!sameSavedOn()) return Promise.resolve();
-  var first = !state.savedMerged;
-  savedRunning = Promise.resolve(state.restored)
+function syncNow() {
+  if (syncRunning) return syncRunning;
+  if (!sameLikesOn() && !sameSavedOn()) return Promise.resolve();
+  var mergeLikes = sameLikesOn() && !state.likesMerged;
+  var mergeSaved = sameSavedOn() && !state.savedMerged;
+  syncRunning = Promise.resolve(state.restored)
     .then(function () {
       if (!api) return;
-      return (first ? mergeAllSaved() : Promise.resolve())
-        .then(flushSavedOutbox)
-        .then(pullSaved)
+      return (mergeLikes ? mergeAllLikes() : Promise.resolve())
+        .then(function () {
+          return mergeSaved ? mergeAllSaved() : undefined;
+        })
+        .then(flushOutbox)
+        .then(pullChanges)
         .then(function (applied) {
           if (!api) return;
-          savedLast = { at: Date.now(), applied: applied };
-          if (applied) api.log("info", "Applied " + plural(applied, "saved item", "saved items") + " from your other devices.");
-          if (first) {
-            state.savedMerged = true;
-            return api.storage.set("savedMerged", true);
+          syncLast = { at: Date.now(), likes: applied.likes, saved: applied.saved };
+          if (applied.likes) api.log("info", "Applied " + plural(applied.likes, "like", "likes") + " from your other devices.");
+          if (applied.saved) api.log("info", "Applied " + plural(applied.saved, "saved item", "saved items") + " from your other devices.");
+          var saves = [];
+          if (mergeLikes) {
+            state.likesMerged = true;
+            saves.push(api.storage.set("likesSavedMerged", true));
           }
+          if (mergeSaved) {
+            state.savedMerged = true;
+            saves.push(api.storage.set("savedMerged", true));
+          }
+          return Promise.all(saves);
         });
     })
     .catch(function (e) {
       if (!api) return;
-      savedLast = { at: Date.now(), error: errorText(e) };
-      if (e.status !== 401) api.log("warn", "Couldn't keep your saved items the same on your other devices: " + errorText(e));
+      syncLast = { at: Date.now(), error: errorText(e) };
+      if (e.status !== 401) api.log("warn", "Couldn't keep your devices the same: " + errorText(e));
     })
     .then(function () {
-      savedRunning = null;
+      syncRunning = null;
       render();
     });
-  return savedRunning;
+  return syncRunning;
 }
 
-function startSavedWatch() {
-  if (savedTimer || !sameSavedOn()) return;
-  savedTimer = setInterval(syncSavedNow, SAVED_SYNC_INTERVAL_MS);
-  syncSavedNow();
+function startDeviceSync() {
+  if (syncTimer || (!sameLikesOn() && !sameSavedOn())) return;
+  syncTimer = setInterval(syncNow, SYNC_INTERVAL_MS);
+  syncNow();
 }
 
-function stopSavedWatch() {
-  if (savedTimer) clearInterval(savedTimer);
-  savedTimer = null;
-  if (savedDebounce) clearTimeout(savedDebounce);
-  savedDebounce = null;
+function stopDeviceSync() {
+  if (syncTimer) clearInterval(syncTimer);
+  syncTimer = null;
+  if (syncDebounce) clearTimeout(syncDebounce);
+  syncDebounce = null;
 }
 
-// Off forgets what waited and asks for a whole merge when it comes back on:
-// changes made while off were never recorded.
-function setSameSaved(on) {
-  state.sameSaved = !!on;
-  var saves = [api.storage.set("sameSaved", state.sameSaved)];
-  if (!state.sameSaved) {
-    stopSavedWatch();
-    state.savedOutbox = [];
-    state.savedMerged = false;
-    saves.push(api.storage.set("savedOutbox", []), api.storage.set("savedMerged", false));
+// Off forgets what of that kind waited and asks for a whole merge of it when it
+// comes back on: changes made while off were never recorded.
+function setSameKind(which, on) {
+  var likes = which === "likes";
+  if (likes) state.sameLikes = !!on;
+  else state.sameSaved = !!on;
+  var saves = [api.storage.set(likes ? "sameLikes" : "sameSaved", !!on)];
+  if (!on) {
+    state.syncOutbox = state.syncOutbox.filter(function (e) {
+      return isLikeItem(e) !== likes;
+    });
+    if (likes) state.likesMerged = false;
+    else state.savedMerged = false;
+    saves.push(api.storage.set("syncOutbox", state.syncOutbox), api.storage.set(likes ? "likesSavedMerged" : "savedMerged", false));
   }
   return Promise.all(saves).then(function () {
-    if (state.sameSaved) startSavedWatch();
+    if (!state.sameLikes && !state.sameSaved) stopDeviceSync();
+    else if (syncTimer) {
+      // Already running for the other kind: merge this one now, not in five minutes.
+      if (on) syncNow();
+    } else startDeviceSync();
     render();
   });
 }
 
+function setSameLikes(on) {
+  return setSameKind("likes", on);
+}
+
+function setSameSaved(on) {
+  return setSameKind("saved", on);
+}
+
+function syncStatusNodes(on, merged, what) {
+  if (!state.token) return [{ type: "text", className: "ds-muted", content: "Sign in to keep your " + what + " the same on every device." }];
+  if (on && syncLast && syncLast.error) {
+    return [{ type: "text", className: "ds-muted", content: "Couldn't reach Viboplr Community, trying again in a few minutes: " + syncLast.error }];
+  }
+  if (on && syncRunning && !merged) return [{ type: "text", className: "ds-muted", content: "Merging your " + what + " with your other devices…" }];
+  return [];
+}
+
+function sameLikesNodes() {
+  if (!canShareLikes()) {
+    return [{ type: "text", className: "ds-muted", content: "Keeping your likes the same on every device needs a newer Viboplr." }];
+  }
+  return [
+    {
+      type: "settings-row",
+      label: "Same likes on all my devices",
+      description:
+        "Songs, albums, artists and tags you like or dislike here are liked or disliked on your other devices signed in to this account, and the other way round; No rating clears them everywhere. The newest change wins. The first time, the likes you already have are merged. This copy is private, apart from Send my likes.",
+      control: { type: "toggle", label: "", action: "toggle-same-likes", checked: state.sameLikes && !!state.token, disabled: !state.token },
+    },
+  ].concat(syncStatusNodes(state.sameLikes, state.likesMerged, "likes"));
+}
+
 function sameSavedNodes() {
   if (!canShareSaved()) return [];
-  var nodes = [
+  return [
     {
       type: "settings-row",
       label: "Same saved items on all my devices",
@@ -3026,15 +2948,7 @@ function sameSavedNodes() {
         "What your plugins save for you, such as your favorite radio stations, is the same on your other devices signed in to this account. The newest change wins, and removing something removes it everywhere. The first time, what you already have is merged. Private: nobody else can read it.",
       control: { type: "toggle", label: "", action: "toggle-same-saved", checked: state.sameSaved && !!state.token, disabled: !state.token },
     },
-  ];
-  if (!state.token) {
-    nodes.push({ type: "text", className: "ds-muted", content: "Sign in to keep your saved items the same on every device." });
-  } else if (state.sameSaved && savedLast && savedLast.error) {
-    nodes.push({ type: "text", className: "ds-muted", content: "Couldn't reach Viboplr Community, trying again in a few minutes: " + savedLast.error });
-  } else if (state.sameSaved && savedRunning && !state.savedMerged) {
-    nodes.push({ type: "text", className: "ds-muted", content: "Merging your saved items with your other devices…" });
-  }
-  return nodes;
+  ].concat(syncStatusNodes(state.sameSaved, state.savedMerged, "saved items"));
 }
 
 // ---------------------------------------------------------------------------
@@ -4854,11 +4768,10 @@ function activate(pluginApi) {
     api.storage.get("historyMerged"),
     api.storage.get("sameLikes"),
     api.storage.get("likesOutbox"),
-    api.storage.get("likesCursor"),
-    api.storage.get("likesMerged"),
+    api.storage.get("syncCursor"),
+    api.storage.get("likesSavedMerged"),
     api.storage.get("sameSaved"),
-    api.storage.get("savedOutbox"),
-    api.storage.get("savedCursor"),
+    api.storage.get("syncOutbox"),
     api.storage.get("savedMerged"),
   ]).then(function (vals) {
     var session = vals[0];
@@ -4896,14 +4809,31 @@ function activate(pluginApi) {
     state.historyMerged = vals[17] && typeof vals[17] === "object" ? vals[17] : null;
     state.sameLikes = vals[18] !== false;
     // A change made while storage was being read joins the saved ones.
-    state.likesOutbox = (Array.isArray(vals[19]) ? vals[19] : []).concat(state.likesOutbox);
-    state.likesCursor = typeof vals[20] === "number" && vals[20] >= 0 ? vals[20] : 0;
+    // Likes waiting from before (1.15, sent through /v1/me/ratings) go the
+    // new way, ahead of anything saved since.
+    var oldLikes = (Array.isArray(vals[19]) ? vals[19] : [])
+      .filter(function (e) {
+        return e && SHARED_LIKE_KINDS[e.kind] && e.name && isFinite(e.changedAt);
+      })
+      .map(function (e) {
+        return likeItem(e.kind, e.name, e.artistName, ratingOf(e.rating), e.changedAt * 1000);
+      });
+    state.syncCursor = typeof vals[20] === "number" && vals[20] >= 0 ? vals[20] : 0;
+    // The like store goes up once more into the new store, whatever the old
+    // ratings merge did: the server keeps the newer of each.
     state.likesMerged = vals[21] === true;
     state.sameSaved = vals[22] !== false;
     // A change made while storage was being read joins the saved ones.
-    state.savedOutbox = (Array.isArray(vals[23]) ? vals[23] : []).concat(state.savedOutbox);
-    state.savedCursor = typeof vals[24] === "number" && vals[24] >= 0 ? vals[24] : 0;
-    state.savedMerged = vals[25] === true;
+    state.syncOutbox = oldLikes.concat(Array.isArray(vals[23]) ? vals[23] : [], state.syncOutbox);
+    state.savedMerged = vals[24] === true;
+    if (oldLikes.length) {
+      api.storage.set("syncOutbox", state.syncOutbox).catch(function (e) {
+        api.log("error", "Couldn't save the changes waiting for your other devices: " + errorText(e));
+      });
+      api.storage.set("likesOutbox", []).catch(function (e) {
+        api.log("error", "Couldn't clear the old likes outbox: " + errorText(e));
+      });
+    }
     if (typeof vals[14] === "string" && vals[14]) {
       state.deviceId = vals[14];
     } else {
@@ -4924,10 +4854,8 @@ function activate(pluginApi) {
     if (api) startSessionWatch();
     // The other devices' plays since the last run.
     if (api) startHistoryWatch();
-    // The same likes everywhere: a merge the first time, then changes.
-    if (api) startLikesWatch();
-    // The same saved items everywhere, likewise.
-    if (api) startSavedWatch();
+    // The same likes and saved items everywhere: a merge the first time, then changes.
+    if (api) startDeviceSync();
   });
   restored
     .catch(function (e) {
@@ -4952,12 +4880,9 @@ function deactivate() {
   playRetryTimer = null;
   stopSessionWatch();
   stopHistoryWatch();
-  stopLikesWatch();
-  likesRunning = null;
-  likesLast = null;
-  stopSavedWatch();
-  savedRunning = null;
-  savedLast = null;
+  stopDeviceSync();
+  syncRunning = null;
+  syncLast = null;
   pullRunning = null;
   pullLast = null;
   mergeProgress = null;
