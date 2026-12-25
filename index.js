@@ -565,6 +565,37 @@ function request(method, path, body, auth, timeoutMs) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Account (api.account: the app's Accounts list — Settings on the desktop,
+// the Accounts page on Vibo Mobile). Apps without api.account skip it.
+// ---------------------------------------------------------------------------
+
+function reportAccount(account) {
+  if (!api.account || !api.account.set) return;
+  try {
+    var r = api.account.set(account);
+    if (r && typeof r.catch === "function") {
+      r.catch(function (e) {
+        api.log("error", "Couldn't report the account: " + errorText(e));
+      });
+    }
+  } catch (e) {
+    api.log("error", "Couldn't report the account: " + errorText(e));
+  }
+}
+
+function accountUser() {
+  if (!state.user || !state.user.login) return null;
+  var user = { name: state.user.login, url: SERVER + "/me" };
+  if (typeof state.user.avatar_url === "string" && state.user.avatar_url) user.avatarUrl = state.user.avatar_url;
+  return user;
+}
+
+function reportSession() {
+  var user = state.token ? accountUser() : null;
+  reportAccount(user ? { state: "signedIn", user: user } : { state: "signedOut" });
+}
+
 function saveSession() {
   return api.storage.set("session", state.token ? { token: state.token, user: state.user } : null);
 }
@@ -572,8 +603,13 @@ function saveSession() {
 function sessionLost() {
   stopHistoryWatch();
   stopDeviceSync();
+  var user = accountUser();
   state.token = null;
   state.user = null;
+  // The server refused the token: the user didn't sign out, it expired.
+  var expired = { state: "expired", message: "Viboplr Community ended the session — sign in again" };
+  if (user) expired.user = user;
+  reportAccount(expired);
   saveSession().catch(function (e) {
     api.log("error", "Couldn't clear the stored session: " + errorText(e));
   });
@@ -737,6 +773,7 @@ function completeSignIn(data) {
   return saveSession()
     .then(function () {
       notify("Signed in to Viboplr Community as @" + state.user.login + ".");
+      reportSession();
       render();
       kickAutoPublish(0);
       startSessionWatch();
@@ -770,6 +807,7 @@ function signOut() {
       return saveSession();
     })
     .then(function () {
+      reportAccount({ state: "signedOut" });
       notify("Signed out of Viboplr Community.");
       render();
       return redrawTabs(false);
@@ -4666,6 +4704,7 @@ function activate(pluginApi) {
       state.token = session.token;
       state.user = session.user || null;
     }
+    reportSession();
     state.imports = vals[1] || {};
     var cached = validModules(vals[2]);
     if (cached.length) state.modules = cached;

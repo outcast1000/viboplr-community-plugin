@@ -1,5 +1,8 @@
 # Changelog
 
+## v1.18.0
+- Tells Viboplr who is signed in (`contributes.account` + `api.account.set`), so the app can list your Viboplr Community account — your GitHub login and picture, a link to your page — under **Settings → Accounts** (and Vibo Mobile on its Accounts page), with Sign in / Sign out buttons that run this plugin's own. A session the server refuses shows there as expired, so you know to sign in again. The Account section stays in this plugin's settings too. Older Viboplr versions ignore all of this.
+
 ## v1.17.0
 - **A shorter settings panel.** Extensions → Viboplr Community now has three sections instead of five: *Account*, *Between my devices · only you see this* (bring in plays from your other devices and Merge past plays, same likes, same saved items, continue on your other devices) and *Shared with everyone* (send my likes, publish synced lyrics and cue sheets automatically, share waveforms, shared cue sheets in Now Playing). Every row has a one-line description instead of a paragraph. Nothing is switched on or off by the update.
 - **No rows for what Viboplr shows elsewhere.** *Send my plays* is gone from the panel on a Viboplr that owns scrobbling: its switch, how the last play went and how many plays are waiting are in Settings → Scrobbling. *Shared synced lyrics* is gone too: the lyrics provider is turned on, off and moved in Settings → Providers → Lyrics. *See your plays* went with the plays row; *Open my page* takes you there.

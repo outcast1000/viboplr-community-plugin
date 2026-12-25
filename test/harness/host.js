@@ -10,9 +10,12 @@
 // `history: true` adds the play history (getHistoryPlaysPage,
 // recordHistoryPlaysBatch) over `host.history`; off by default, since the
 // plugin then pulls on an interval.
-function makeHost({ route, current = null, queue = [], appVersion = "1.0.94", waveforms = true, uiContext = null, changeEvents = true, listening = false, history = false, likes = false, saved = false } = {}) {
+function makeHost({ route, current = null, queue = [], appVersion = "1.0.94", waveforms = true, uiContext = null, changeEvents = true, listening = false, history = false, likes = false, saved = false, account = true } = {}) {
   const host = {
     requests: [],
+    // What the plugin reported through api.account.set, in order
+    // (`account: false` is an app from before api.account).
+    accountStates: [],
     opened: [],
     notices: [],
     views: [],
@@ -410,6 +413,11 @@ function makeHost({ route, current = null, queue = [], appVersion = "1.0.94", wa
     };
   }
   host.queueChanged = () => host.queueChangedHandler && host.queueChangedHandler();
+
+  if (account) {
+    host.api.account = { set: (state) => { host.accountStates.push(JSON.parse(JSON.stringify(state))); } };
+  }
+  host.lastAccount = () => host.accountStates[host.accountStates.length - 1];
 
   host.current = current;
   host.lastView =() => host.views[host.views.length - 1].data;
