@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.18.1
+- **A like waiting to go out is no longer published after you switch off *Send my likes to Community*.** A like queued while it was on (offline, say) went up public when it was finally sent; now it goes up private only, kept for your other devices.
+- Switching *Same saved items* (or *Same likes*) off and on again while its first sync was running no longer skips the full merge: the next sync sends everything again, so nothing changed while it was off is missed.
+- Likes waiting from before 1.16 are cleared from the old outbox only once the new one has them; a failed save at start no longer loses them.
+
 ## v1.18.0
 - Tells Viboplr who is signed in (`contributes.account` + `api.account.set`), so the app can list your Viboplr Community account — your GitHub login and picture, a link to your page — under **Settings → Accounts** (and Vibo Mobile on its Accounts page), with Sign in / Sign out buttons that run this plugin's own. A session the server refuses shows there as expired, so you know to sign in again. The Account section stays in this plugin's settings too. Older Viboplr versions ignore all of this.
 

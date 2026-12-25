@@ -246,3 +246,53 @@ test("settings: the same likes and saved items sit under Between my devices, Sen
   assert.ok(labels("Between my devices · only you see this").includes("Same saved items on all my devices"));
   assert.ok(labels("Shared with everyone").includes("Send my likes to Community"));
 });
+
+test("a like queued to be published goes up private only once Send my likes is off", async (t) => {
+  const server = fakeServer();
+  server.failPuts = true;
+  const { host } = await setup(t, { server, stored: MERGED, publicLikes: true });
+  await host.likeChanged({ kind: "artist", name: "Björk", artistName: null, albumTitle: null, albumArtistName: null, liked: 1, previous: 0 });
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.equal(host.storage.get("syncOutbox")[0].publish, true, "waits to be published");
+  await host.actions["toggle-sync-likes"]({ value: false });
+  server.failPuts = false;
+  t.mock.timers.tick(5 * 60 * 1000);
+  await flush();
+  const sent = server.putItems().find((i) => i.value && i.value.name === "Björk");
+  assert.ok(sent, "still kept privately");
+  assert.equal(sent.publish, undefined);
+  assert.deepEqual(server.published, []);
+});
+
+test("a kind switched off and on while its first merge runs merges again next time", async (t) => {
+  const server = fakeServer();
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const route = server.route;
+  server.route = (u, init) => (u.pathname === "/v1/me/saved/changes" ? gate.then(() => route(u, init)) : route(u, init));
+  const { host } = await setup(t, { server, stored: { likesSavedMerged: true } });
+  await host.actions["toggle-same-saved"]({ value: false });
+  await host.actions["toggle-same-saved"]({ value: true });
+  release();
+  await flush();
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.notEqual(host.storage.get("savedMerged"), true, "the merge that ran across the switch doesn't count");
+});
+
+test("the old likes outbox stays until the new outbox holds its likes", async (t) => {
+  const old = [{ kind: "track", name: "Jóga", artistName: "Björk", rating: 0, changedAt: NOW_S - 30 }];
+  const plugin = loadPlugin();
+  const server = fakeServer();
+  server.failPuts = true;
+  const host = makeHost({ likes: true, saved: true, route: server.route });
+  for (const [k, v] of Object.entries({ session: SIGNED_IN, deviceId: "mac", ...MERGED, likesOutbox: old })) host.storage.set(k, v);
+  const set = host.api.storage.set;
+  host.api.storage.set = (k, v) => (k === "syncOutbox" ? Promise.reject(new Error("disk full")) : set(k, v));
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  await plugin.activate(host.api);
+  t.after(() => plugin.deactivate());
+  await flush();
+  assert.deepEqual(host.storage.get("likesOutbox"), old, "the no-rating waiting there isn't lost");
+});

@@ -2732,12 +2732,23 @@ function onSavedLocalChange(item) {
   queueForDevices(savedEntry(item));
 }
 
+// An entry as it is sent: a like queued to be published goes up private only
+// once Send my likes is off, however long it waited (likes are public there).
+function onTheWire(e) {
+  if (!e.publish || state.syncLikes) return e;
+  var copy = {};
+  Object.keys(e).forEach(function (k) {
+    if (k !== "publish") copy[k] = e[k];
+  });
+  return copy;
+}
+
 function putItems(items) {
   var i = 0;
   var skipped = 0;
   function next() {
     if (!api || i >= items.length) return Promise.resolve(skipped);
-    var batch = items.slice(i, i + SYNC_BATCH);
+    var batch = items.slice(i, i + SYNC_BATCH).map(onTheWire);
     return request("PUT", "/v1/me/saved", { deviceId: state.deviceId, items: batch }, true).then(function (d) {
       skipped += Number(d && d.skipped) || 0;
       i += batch.length;
@@ -2762,7 +2773,7 @@ function flushOutbox() {
     });
     // A public like changed the subject's count: forget the cached one.
     sending.forEach(function (e) {
-      if (!e.publish) return;
+      if (!onTheWire(e).publish) return;
       var entity = { kind: e.value.kind, name: e.value.name, artistName: e.value.artistName || null, albumTitle: e.value.albumName || null };
       forgetSubject(entity.kind, entity.name, entity.artistName);
       if (state.tabs[tabKey(entity)]) refreshTab(entity, true);
@@ -2863,11 +2874,17 @@ function mergeAllSaved() {
   });
 }
 
+// Bumped each time a kind is switched (see syncNow).
+var mergeGen = { likes: 0, saved: 0 };
+
 function syncNow() {
   if (syncRunning) return syncRunning;
   if (!sameLikesOn() && !sameSavedOn()) return Promise.resolve();
   var mergeLikes = sameLikesOn() && !state.likesMerged;
   var mergeSaved = sameSavedOn() && !state.savedMerged;
+  // A switch flipped while this runs makes its merge stale: what changed
+  // while it was off was never recorded, so it merges again next time.
+  var gen = { likes: mergeGen.likes, saved: mergeGen.saved };
   syncRunning = Promise.resolve(state.restored)
     .then(function () {
       if (!api) return;
@@ -2883,11 +2900,11 @@ function syncNow() {
           if (applied.likes) api.log("info", "Applied " + plural(applied.likes, "like", "likes") + " from your other devices.");
           if (applied.saved) api.log("info", "Applied " + plural(applied.saved, "saved item", "saved items") + " from your other devices.");
           var saves = [];
-          if (mergeLikes) {
+          if (mergeLikes && gen.likes === mergeGen.likes) {
             state.likesMerged = true;
             saves.push(api.storage.set("likesSavedMerged", true));
           }
-          if (mergeSaved) {
+          if (mergeSaved && gen.saved === mergeGen.saved) {
             state.savedMerged = true;
             saves.push(api.storage.set("savedMerged", true));
           }
@@ -2925,6 +2942,7 @@ function setSameKind(which, on) {
   var likes = which === "likes";
   if (likes) state.sameLikes = !!on;
   else state.sameSaved = !!on;
+  mergeGen[likes ? "likes" : "saved"]++;
   var saves = [api.storage.set(likes ? "sameLikes" : "sameSaved", !!on)];
   if (!on) {
     state.syncOutbox = state.syncOutbox.filter(function (e) {
@@ -4753,12 +4771,20 @@ function activate(pluginApi) {
     state.syncOutbox = oldLikes.concat(Array.isArray(vals[23]) ? vals[23] : [], state.syncOutbox);
     state.savedMerged = vals[24] === true;
     if (oldLikes.length) {
-      api.storage.set("syncOutbox", state.syncOutbox).catch(function (e) {
-        api.log("error", "Couldn't save the changes waiting for your other devices: " + errorText(e));
-      });
-      api.storage.set("likesOutbox", []).catch(function (e) {
-        api.log("error", "Couldn't clear the old likes outbox: " + errorText(e));
-      });
+      // The old outbox goes only once the new one holds its likes: a failed
+      // save leaves them there to move again at the next start.
+      api.storage
+        .set("syncOutbox", state.syncOutbox)
+        .then(
+          function () {
+            return api.storage.set("likesOutbox", []).catch(function (e) {
+              api.log("error", "Couldn't clear the old likes outbox: " + errorText(e));
+            });
+          },
+          function (e) {
+            api.log("error", "Couldn't save the changes waiting for your other devices: " + errorText(e));
+          }
+        );
     }
     if (typeof vals[14] === "string" && vals[14]) {
       state.deviceId = vals[14];
