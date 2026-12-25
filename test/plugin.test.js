@@ -792,14 +792,10 @@ test("the lyrics provider answers with the most-imported shared sheet, asked ano
   assert.equal(host.requests.filter((r) => r.url.endsWith("/imported")).length, 0, "a lookup is not an import");
 });
 
-test("the settings panel says what the lyrics provider sends and where it is switched off", async () => {
+test("the settings panel leaves the lyrics provider to Settings → Providers", async () => {
   const { host } = await setup(() => undefined);
-  const section = nodes(host.lastView(), "section").find((x) => x.title === "While you listen");
-  const row = nodes({ children: section.children }, "settings-row").find((r) => r.label === "Shared synced lyrics");
-  assert.ok(row, "described where the other while-you-listen lookups are");
-  assert.match(row.description, /title and artist are sent, never your account/);
-  assert.match(row.description, /Settings → Providers → Lyrics/);
-  assert.equal(row.control, undefined, "no second switch: Settings → Providers owns on/off");
+  const rows = nodes(host.lastView(), "settings-row");
+  assert.ok(!rows.some((r) => /synced lyrics/i.test(r.label) && !r.control), "no switchless row repeating the Providers one");
 });
 
 test("the lyrics provider takes the sheet timed to the song's own length", async () => {

@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.17.0
+- **A shorter settings panel.** Extensions → Viboplr Community now has three sections instead of five: *Account*, *Between my devices · only you see this* (bring in plays from your other devices and Merge past plays, same likes, same saved items, continue on your other devices) and *Shared with everyone* (send my likes, publish synced lyrics and cue sheets automatically, share waveforms, shared cue sheets in Now Playing). Every row has a one-line description instead of a paragraph. Nothing is switched on or off by the update.
+- **No rows for what Viboplr shows elsewhere.** *Send my plays* is gone from the panel on a Viboplr that owns scrobbling: its switch, how the last play went and how many plays are waiting are in Settings → Scrobbling. *Shared synced lyrics* is gone too: the lyrics provider is turned on, off and moved in Settings → Providers → Lyrics. *See your plays* went with the plays row; *Open my page* takes you there.
+- On an older Viboplr, a switch it can't run is no longer shown with "needs a newer Viboplr" under it; it's simply left out. Signed out, the switches show off and greyed, without a "Sign in to …" line under each: the Account section says how to sign in.
+
 ## v1.16.0
 - **Same saved items on all your devices.** What your plugins save for you through Viboplr, starting with Live Radio's favorite stations, is now the same on your other devices signed in to the same account. Star a station on the computer and it's a favorite on the phone, and removing it removes it everywhere. The newest change wins, and two devices that each add something keep both. The first time, what you already have on each device is merged. It's on by default; switch it off in Extensions → Viboplr Community → *Your history on every device*. Private: nobody else can read it. Changes made offline wait and go when Community can be reached. Needs the Community server's `/v1/me/saved`, and a Viboplr with saved items (`api.saved`); on an older Viboplr the switch doesn't show.
 - Asks for one more permission, `saved:sync`, to read and apply what plugins save.

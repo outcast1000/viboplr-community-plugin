@@ -165,7 +165,7 @@ test("the base64 codec round-trips every length", () => {
 
 test("Settings has the Share waveforms switch, on by default, and it sticks", async () => {
   const { plugin, host, calls } = await setup({ session: SIGNED_IN, waveform: "AAEC" });
-  const section = nodes(host.lastView(), "section").find((s) => s.title === "Share with Viboplr Community");
+  const section = nodes(host.lastView(), "section").find((s) => s.title === "Shared with everyone");
   assert.ok(section);
   const toggle = () => nodes(host.lastView(), "toggle").find((t) => t.action === "toggle-share-waveforms");
   assert.equal(toggle().checked, true);
@@ -177,10 +177,10 @@ test("Settings has the Share waveforms switch, on by default, and it sticks", as
   plugin.deactivate();
 });
 
-test("an app without api.waveforms: activates fine and says the switch needs a newer Viboplr", async () => {
+test("an app without api.waveforms: activates fine and hides the switch", async () => {
   const { plugin, host } = await setup({ session: SIGNED_IN, waveforms: false });
   assert.equal(host.api.waveforms, undefined);
-  assert.match(JSON.stringify(host.lastView()), /Sharing waveforms needs a newer Viboplr/);
+  assert.ok(!nodes(host.lastView(), "toggle").some((t) => t.action === "toggle-share-waveforms"));
   assert.equal(await host.waveformLookup(FACTS), null);
   plugin.deactivate();
 });

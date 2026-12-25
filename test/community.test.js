@@ -108,7 +108,8 @@ test("no view of its own: a settings panel, and what you shared is on the websit
   await flush();
   assert.ok(host.views.length > 0 && host.views.every((v) => v.id === "community-settings"), "only the settings panel is drawn");
   const panel = host.lastView();
-  assert.deepEqual(nodes(panel, "section").map((s) => s.title), ["Account", "While you listen", "Send from Viboplr", "Your history on every device", "Share with Viboplr Community"]);
+  // This host has no device-sync APIs, so that section is left out, not explained.
+  assert.deepEqual(nodes(panel, "section").map((s) => s.title), ["Account", "Shared with everyone"]);
   assert.ok(nodes(panel, "button").some((b) => b.label === "Open my page" && b.action === "open-my-page"));
   await host.actions["open-my-page"]();
   assert.equal(host.opened.at(-1), "https://community.viboplr.com/me");
@@ -272,8 +273,7 @@ test("a play handed over is sent, with when it started, and reported as sent", a
   assert.deepEqual(host.storage.get("playQueue"), [], "sent plays leave the queue");
   const [body] = host.requests.filter((r) => r.url.endsWith("/v1/plays")).map((r) => JSON.parse(r.init.body));
   assert.equal(body.deviceId, host.storage.get("deviceId"), "the plays name this device, so its own feed leaves them out");
-  assert.match(JSON.stringify(nodes(host.lastView(), "text")), /All your plays are sent/);
-  assert.ok(!nodes(host.lastView(), "toggle").some((n) => n.action === "toggle-scrobble"), "no switch of its own");
+  assert.ok(!JSON.stringify(host.lastView()).includes("Send my plays"), "no row of its own: Settings → Scrobbling has the switch and the status");
   // A song with no artist isn't a scrobble the server can take.
   assert.equal((await host.trackScrobbled({ ...PLAYED, artist_name: null })).status, "skipped");
   assert.equal(posts().length, 1);
@@ -314,7 +314,6 @@ test("plays made while Community is unreachable wait, survive a restart, and go 
     assert.equal(report.status, "queued");
     assert.equal(report.pending, 2);
     assert.match(report.message, /Couldn't reach Viboplr Community/);
-    assert.match(JSON.stringify(nodes(host.lastView(), "text")), /2 plays waiting to be sent/);
 
     // The app restarts with the server back: the queue goes out on its own.
     playsServer.status = 200;

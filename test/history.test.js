@@ -138,9 +138,11 @@ test("Merge past plays sends this history and brings in the others' past", async
   assert.match(JSON.stringify(host.lastView()), /brought in 1 play/);
 });
 
-test("an app without the history API says so and asks nothing", async (t) => {
+test("an app without the history API hides the rows and asks nothing", async (t) => {
   const server = fakeServer();
   const { host } = await setup(t, { server, history: false });
   assert.equal(server.feedReads.length, 0);
-  assert.match(JSON.stringify(host.lastView()), /needs a newer Viboplr/);
+  const view = JSON.stringify(host.lastView());
+  assert.ok(!view.includes("Bring in plays") && !view.includes("Merge past plays"));
+  assert.doesNotMatch(view, /needs a newer Viboplr/);
 });

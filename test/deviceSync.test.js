@@ -226,3 +226,23 @@ test("an app without the like or saved APIs shows what it can and sends nothing"
   assert.equal(server.puts.length, 0);
   assert.doesNotMatch(JSON.stringify(host.lastView() || {}), /Same saved items/);
 });
+
+// The panel splits what stays between your own devices from what others see.
+test("settings: the same likes and saved items sit under Between my devices, Send my likes under Shared with everyone", async (t) => {
+  const { host } = await setup(t);
+  const view = host.lastView();
+  const sections = [];
+  (function walk(n) {
+    if (!n || typeof n !== "object") return;
+    if (n.type === "section") sections.push(n);
+    (n.children || []).forEach(walk);
+  })(view);
+  const labels = (title) => {
+    const s = sections.find((x) => x.title === title);
+    return s ? s.children.filter((c) => c.type === "settings-row").map((r) => r.label) : [];
+  };
+  assert.deepEqual(sections.map((s) => s.title).slice(0, 2), ["Account", "Between my devices · only you see this"]);
+  assert.ok(labels("Between my devices · only you see this").includes("Same likes on all my devices"));
+  assert.ok(labels("Between my devices · only you see this").includes("Same saved items on all my devices"));
+  assert.ok(labels("Shared with everyone").includes("Send my likes to Community"));
+});

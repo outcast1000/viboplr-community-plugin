@@ -2915,39 +2915,23 @@ function setSameSaved(on) {
 }
 
 function syncStatusNodes(on, merged, what) {
-  if (!state.token) return [{ type: "text", className: "ds-muted", content: "Sign in to keep your " + what + " the same on every device." }];
-  if (on && syncLast && syncLast.error) {
-    return [{ type: "text", className: "ds-muted", content: "Couldn't reach Viboplr Community, trying again in a few minutes: " + syncLast.error }];
-  }
-  if (on && syncRunning && !merged) return [{ type: "text", className: "ds-muted", content: "Merging your " + what + " with your other devices…" }];
+  if (!state.token) return [];
+  if (on && syncLast && syncLast.error) return [muted("Couldn't reach Viboplr Community, trying again in a few minutes: " + syncLast.error)];
+  if (on && syncRunning && !merged) return [muted("Merging your " + what + " with your other devices…")];
   return [];
 }
 
 function sameLikesNodes() {
-  if (!canShareLikes()) {
-    return [{ type: "text", className: "ds-muted", content: "Keeping your likes the same on every device needs a newer Viboplr." }];
-  }
+  if (!canShareLikes()) return [];
   return [
-    {
-      type: "settings-row",
-      label: "Same likes on all my devices",
-      description:
-        "Songs, albums, artists and tags you like or dislike here are liked or disliked on your other devices signed in to this account, and the other way round; No rating clears them everywhere. The newest change wins. The first time, the likes you already have are merged. This copy is private, apart from Send my likes.",
-      control: { type: "toggle", label: "", action: "toggle-same-likes", checked: state.sameLikes && !!state.token, disabled: !state.token },
-    },
+    switchRow("Same likes on all my devices", "Likes and dislikes match on every device signed in to this account. The newest change wins.", "toggle-same-likes", state.sameLikes),
   ].concat(syncStatusNodes(state.sameLikes, state.likesMerged, "likes"));
 }
 
 function sameSavedNodes() {
   if (!canShareSaved()) return [];
   return [
-    {
-      type: "settings-row",
-      label: "Same saved items on all my devices",
-      description:
-        "What your plugins save for you, such as your favorite radio stations, is the same on your other devices signed in to this account. The newest change wins, and removing something removes it everywhere. The first time, what you already have is merged. Private: nobody else can read it.",
-      control: { type: "toggle", label: "", action: "toggle-same-saved", checked: state.sameSaved && !!state.token, disabled: !state.token },
-    },
+    switchRow("Same saved items on all my devices", "What plugins save for you, such as favorite radio stations, matches on every device.", "toggle-same-saved", state.sameSaved),
   ].concat(syncStatusNodes(state.sameSaved, state.savedMerged, "saved items"));
 }
 
@@ -3134,47 +3118,13 @@ function setScrobble(on) {
   });
 }
 
-// On a Viboplr that owns scrobbling there is no switch here: its Settings →
-// Scrobbling turns this on and off, and shows what happened to the last play.
+// On a Viboplr that owns scrobbling there is no row here at all: its Settings →
+// Scrobbling has the switch and the status line, plays waiting included.
 function scrobbleNodes() {
-  if (!canScrobble()) {
-    return [{ type: "text", className: "ds-muted", content: "Sending your plays needs a newer Viboplr." }];
-  }
-  var owned = hostOwnsScrobbling();
-  var waiting = state.playQueue.length;
-  var row = {
-    type: "settings-row",
-    label: "Send my plays to Community",
-    description:
-      "Like a Last.fm scrobbler: each song you play past halfway (or four minutes) is sent to Viboplr Community. Your list of plays is only yours to see; Community shows only totals, like how often a song was played and by how many people. " +
-      (owned ? "Turn it on or off in Viboplr's Settings → Scrobbling, which also shows how the last play went. " : "") +
-      "Songs you already played aren't sent.",
-  };
-  if (!owned) {
-    row.control = { type: "toggle", label: "", action: "toggle-scrobble", checked: state.scrobble && !!state.token, disabled: !state.token };
-  }
-  var nodes = [row];
-  if (!owned && !state.scrobble) {
-    if (!state.token) nodes.push({ type: "text", className: "ds-muted", content: "Sign in to send your plays." });
-    return nodes;
-  }
-  if (!state.token) {
-    nodes.push({
-      type: "text",
-      className: "ds-muted",
-      content: "Sign in to send your plays." + (waiting ? " " + plural(waiting, "play", "plays") + " waiting to be sent." : ""),
-    });
-    return nodes;
-  }
-  nodes.push({
-    type: "layout",
-    direction: "horizontal",
-    children: [
-      { type: "text", className: "ds-muted", content: waiting ? plural(waiting, "play", "plays") + " waiting to be sent." : "All your plays are sent." },
-      { type: "button", label: "See your plays", action: "open-my-plays", variant: "secondary" },
-    ],
-  });
-  return nodes;
+  if (!canScrobble() || hostOwnsScrobbling()) return [];
+  return [
+    switchRow("Send my plays to Community", "Each song you play past halfway counts toward Community's public totals. Your list of plays is only yours.", "toggle-scrobble", state.scrobble),
+  ];
 }
 
 function setSyncLikes(on) {
@@ -3185,19 +3135,10 @@ function setSyncLikes(on) {
 }
 
 function likeSyncNodes() {
-  if (!canSyncLikes()) {
-    return [{ type: "text", className: "ds-muted", content: "Sending your likes needs a newer Viboplr." }];
-  }
-  var row = {
-    type: "settings-row",
-    label: "Send my likes to Community",
-    description:
-      "From now on, a song, album or artist you like or dislike in Viboplr is rated the same on Viboplr Community, and No rating clears it there. Likes there are public; dislikes are yours alone, never shown to anyone else. Ratings you already have aren't sent.",
-    control: { type: "toggle", label: "", action: "toggle-sync-likes", checked: state.syncLikes && !!state.token, disabled: !state.token },
-  };
-  var nodes = [row];
-  if (!state.token) nodes.push({ type: "text", className: "ds-muted", content: "Sign in to send your likes." });
-  return nodes;
+  if (!canSyncLikes()) return [];
+  return [
+    switchRow("Send my likes to Community", "Songs, albums and artists you like are liked on Community, where likes are public. Dislikes are never shown.", "toggle-sync-likes", state.syncLikes),
+  ];
 }
 
 // ---------------------------------------------------------------------------
@@ -3425,20 +3366,10 @@ function fetchContinuity() {
 }
 
 function sessionNodes() {
-  if (!canShareSession()) {
-    return [{ type: "text", className: "ds-muted", content: "Continuing on another device needs a newer Viboplr." }];
-  }
-  var nodes = [
-    {
-      type: "settings-row",
-      label: "Continue on my other devices",
-      description:
-        "Keeps a private note on Viboplr Community of what this computer is playing — the song, where you paused, and up to 30 songs either side of it — so Vibo Mobile can pick up where you left off. Only you can see it. It's updated when the song changes, the queue is edited, or you pause, and forgotten after a day.",
-      control: { type: "toggle", label: "", action: "toggle-share-session", checked: state.shareSession && !!state.token, disabled: !state.token },
-    },
+  if (!canShareSession()) return [];
+  return [
+    switchRow("Continue on my other devices", "Vibo Mobile can pick up the song and queue this computer is playing. Forgotten after a day.", "toggle-share-session", state.shareSession),
   ];
-  if (!state.token) nodes.push({ type: "text", className: "ds-muted", content: "Sign in to continue on your other devices." });
-  return nodes;
 }
 
 // ---------------------------------------------------------------------------
@@ -3740,45 +3671,30 @@ function mergeProgressText() {
 }
 
 function historyNodes() {
-  if (!canShareHistory()) {
-    return [{ type: "text", className: "ds-muted", content: "Sharing your history between devices needs a newer Viboplr." }];
-  }
+  if (!canShareHistory()) return [];
   var nodes = [
-    {
-      type: "settings-row",
-      label: "Bring in plays from my other devices",
-      description:
-        "Songs you play on your other devices signed in to this account are added to this device's history, so Most played, your mixes and radio count them too. A device's plays reach the others when it sends them (Send my plays). From now on only — Merge past plays brings in the older ones.",
-      control: { type: "toggle", label: "", action: "toggle-pull-plays", checked: state.pullPlays && !!state.token, disabled: !state.token },
-    },
+    switchRow("Bring in plays from my other devices", "Plays your other devices send to Community count in Most played, your mixes and radio here.", "toggle-pull-plays", state.pullPlays),
   ];
-  if (!state.token) {
-    nodes.push({ type: "text", className: "ds-muted", content: "Sign in to share your history between devices." });
-    return nodes;
-  }
-  if (state.pullPlays && pullLast && pullLast.error) {
-    nodes.push({ type: "text", className: "ds-muted", content: "Couldn't bring in plays from your other devices: " + pullLast.error });
-  }
+  if (!state.token) return nodes;
+  if (state.pullPlays && pullLast && pullLast.error) nodes.push(muted("Couldn't bring in plays from your other devices: " + pullLast.error));
   nodes.push({
     type: "settings-row",
     label: "Merge past plays",
-    description:
-      "Sends every play in this device's history to your Viboplr Community history, and brings in the plays your other devices sent before. Only when you press it; plays already there aren't counted twice. Merged plays are yours alone: Community's public totals and charts don't count them.",
-    control: { type: "button", label: mergeProgress ? "Merging…" : "Merge past plays", action: "merge-past-plays", variant: "secondary", disabled: !!mergeProgress },
+    description: "Once: sends this device's older plays and brings in the others'. Nothing is counted twice.",
+    control: { type: "button", label: mergeProgress ? "Merging…" : "Merge", action: "merge-past-plays", variant: "secondary", disabled: !!mergeProgress },
   });
   if (mergeProgress) {
-    nodes.push({ type: "text", className: "ds-muted", content: mergeProgressText() });
+    nodes.push(muted(mergeProgressText()));
   } else if (mergeError) {
-    nodes.push({ type: "text", className: "ds-muted", content: "Couldn't finish merging: " + mergeError + " Press Merge past plays again to finish: nothing is counted twice." });
+    nodes.push(muted("Couldn't finish merging: " + mergeError + " Merge again to finish; nothing is counted twice."));
   } else if (state.historyMerged) {
     var h = state.historyMerged;
-    nodes.push({
-      type: "text",
-      className: "ds-muted",
-      content:
+    nodes.push(
+      muted(
         "Merged " + new Date(h.at).toLocaleDateString() + ": sent " + plural(h.sent, "play", "plays") + (h.already ? " (" + h.already.toLocaleString() + " were already there)" : "") +
-        ", brought in " + plural(h.received, "play", "plays") + ".",
-    });
+          ", brought in " + plural(h.received, "play", "plays") + "."
+      )
+    );
   }
   return nodes;
 }
@@ -3959,15 +3875,12 @@ function setCueSuggest(mode) {
 }
 
 function cueSuggestNodes() {
-  if (!canSuggestCues()) {
-    return [{ type: "text", className: "ds-muted", content: "Shared cue sheets in Now Playing need a newer Viboplr." }];
-  }
-  var nodes = [
+  if (!canSuggestCues()) return [];
+  return [
     {
       type: "settings-row",
       label: "Shared cue sheets in Now Playing",
-      description:
-        "While Now Playing is on screen and a song has no cue sheet of yours, Viboplr Community is asked whether one is shared that fits this recording. Each song is asked about once. Your own cue sheet always wins.",
+      description: "When a song has no cue sheet of yours, use one shared for this recording.",
       control: {
         type: "select",
         label: "",
@@ -3981,8 +3894,6 @@ function cueSuggestNodes() {
       },
     },
   ];
-  if (!state.token) nodes.push({ type: "text", className: "ds-muted", content: "Sign in to get shared cue sheets in Now Playing." });
-  return nodes;
 }
 
 // ---------------------------------------------------------------------------
@@ -4133,20 +4044,10 @@ function setShareWaveforms(on) {
 }
 
 function waveformNodes() {
-  if (!canShareWaveforms()) {
-    return [{ type: "text", className: "ds-muted", content: "Sharing waveforms needs a newer Viboplr." }];
-  }
-  var nodes = [
-    {
-      type: "settings-row",
-      label: "Share waveforms",
-      description:
-        "When you play a song Viboplr has no waveform for, it asks Viboplr Community for one. If nobody has shared it yet and Viboplr works it out itself, it's shared for the next listener. Each ask and each share is sent under your Community account, and Community keeps a record of which songs you hold and in what format (codec, sample rate, bit depth). That record is private to you, and Delete my play history on the website removes it. Your copy's format is also counted, without your name, in Community's public format stats. File names and sizes are never sent.",
-      control: { type: "toggle", label: "", action: "toggle-share-waveforms", checked: state.shareWaveforms && !!state.token, disabled: !state.token },
-    },
+  if (!canShareWaveforms()) return [];
+  return [
+    switchRow("Share waveforms", "Fetch waveforms others shared, and share the ones Viboplr works out, under your account. Your copy's format is counted, without your name, in public format stats.", "toggle-share-waveforms", state.shareWaveforms),
   ];
-  if (!state.token) nodes.push({ type: "text", className: "ds-muted", content: "Sign in to share waveforms." });
-  return nodes;
 }
 
 // ---------------------------------------------------------------------------
@@ -4369,37 +4270,41 @@ function setAutoPublish(on) {
 }
 
 function autoPublishNodes() {
-  if (!canAutoPublishLyrics() && !canAutoPublishCues()) {
-    return [{ type: "text", className: "ds-muted", content: "Publishing automatically needs a newer Viboplr." }];
-  }
+  if (!canAutoPublishLyrics() && !canAutoPublishCues()) return [];
   var nodes = [
-    {
-      type: "settings-row",
-      label: "Publish synced lyrics and cue sheets automatically",
-      description:
-        "Synced lyrics are published to Viboplr Community under your account as Viboplr gets them — the ones you edit or the assistant saves, and the ones a lyrics provider finds — and so are cue sheets as you or the assistant write them. Lyrics and sheets imported from Community aren't published again, and something already shared isn't sent twice. A song must be in your library at one length, so the recording it's timed to is known." +
-        (canAutoPublishCues() ? "" : " Cue sheets need a newer Viboplr; only lyrics are published."),
-      control: { type: "toggle", label: "", action: "toggle-auto-publish", checked: state.autoPublish && !!state.token, disabled: !state.token },
-    },
+    switchRow(
+      canAutoPublishCues() ? "Publish synced lyrics and cue sheets automatically" : "Publish synced lyrics automatically",
+      "Shared under your account as Viboplr gets them. Imports from Community aren't sent back.",
+      "toggle-auto-publish",
+      state.autoPublish
+    ),
   ];
-  if (!state.token) {
-    nodes.push({ type: "text", className: "ds-muted", content: "Sign in to publish automatically." });
-    return nodes;
-  }
+  if (!state.token) return nodes;
   if (state.autoQueue.length) {
-    nodes.push({
-      type: "text",
-      className: "ds-muted",
-      content: plural(state.autoQueue.length, "song", "songs") + " waiting to be published (Community takes 60 an hour)." + (state.autoPublish ? "" : " Switch it on to send them."),
-    });
+    nodes.push(muted(plural(state.autoQueue.length, "song", "songs") + " waiting to be published (Community takes 60 an hour)." + (state.autoPublish ? "" : " Switch it on to send them.")));
   }
-  if (state.autoLast) nodes.push({ type: "text", className: "ds-muted", content: "Last: " + state.autoLast.text });
+  if (state.autoLast) nodes.push(muted("Last: " + state.autoLast.text));
   return nodes;
 }
 
 // ---------------------------------------------------------------------------
 // Rendering
 // ---------------------------------------------------------------------------
+
+function muted(text) {
+  return { type: "text", className: "ds-muted", content: text };
+}
+
+// One on/off row. Every switch needs an account, so signed out it shows off
+// and greyed; the Account section above says how to sign in.
+function switchRow(label, description, action, on) {
+  return {
+    type: "settings-row",
+    label: label,
+    description: description,
+    control: { type: "toggle", label: "", action: action, checked: !!on && !!state.token, disabled: !state.token },
+  };
+}
 
 function banner(text, variant, buttons) {
   return {
@@ -4473,29 +4378,14 @@ function accountNodes() {
   return nodes;
 }
 
-// What the lyrics provider sends, and where it is switched off. There is no
-// switch here on purpose: the provider's on/off and its place in the chain are
-// Settings → Providers', and a second switch would disagree with it.
-function lyricsProviderNodes() {
-  return [
-    {
-      type: "settings-row",
-      label: "Shared synced lyrics",
-      description:
-        "When a song has no synced lyrics from the lyrics providers ahead of Viboplr Community, Viboplr looks for synced lyrics shared on Community, and shows the most-imported ones timed to a copy as long as yours. Only the song's title and artist are sent, never your account, and a song with nothing shared is asked about at most once a day. Turn it off, or move it, in Settings → Providers → Lyrics.",
-    },
-  ];
-}
-
 // The settings panel: the account, then every switch the plugin has.
 function settingsNodes() {
-  return [
-    { type: "section", title: "Account", children: accountNodes() },
-    { type: "section", title: "While you listen", children: lyricsProviderNodes().concat(cueSuggestNodes()) },
-    { type: "section", title: "Send from Viboplr", children: scrobbleNodes().concat(likeSyncNodes(), sessionNodes()) },
-    { type: "section", title: "Your history on every device", children: historyNodes().concat(sameLikesNodes(), sameSavedNodes()) },
-    { type: "section", title: "Share with Viboplr Community", children: autoPublishNodes().concat(waveformNodes()) },
-  ];
+  var devices = historyNodes().concat(sameLikesNodes(), sameSavedNodes(), sessionNodes());
+  var sharing = likeSyncNodes().concat(scrobbleNodes(), autoPublishNodes(), waveformNodes(), cueSuggestNodes());
+  var out = [{ type: "section", title: "Account", children: accountNodes() }];
+  if (devices.length) out.push({ type: "section", title: "Between my devices · only you see this", children: devices });
+  if (sharing.length) out.push({ type: "section", title: "Shared with everyone", children: sharing });
+  return out;
 }
 
 // What a question says: a title, the details, and its button's label. Asked in
@@ -4585,9 +4475,6 @@ var ACTIONS = {
   "toggle-scrobble": function (p) {
     if (!state.token || hostOwnsScrobbling()) return Promise.resolve(render());
     return setScrobble(p && p.value);
-  },
-  "open-my-plays": function () {
-    return api.network.openUrl(SERVER + "/me?tab=plays");
   },
   "toggle-sync-likes": function (p) {
     if (!state.token) return Promise.resolve(render());
